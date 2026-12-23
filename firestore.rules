@@ -1,0 +1,11 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 로그인한 본인만 자기 기록을 읽고 쓸 수 있다
+    match /users/{uid}/data/{doc} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['j']) && request.resource.data.j is string && request.resource.data.j.size() < 900000;
+    }
+  }
+}

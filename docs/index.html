@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>냥키 암기장</title>
+<meta name="claude:search" content="냥키, an Anki-style flashcard study app in Korean for medical students. Drop in lecture notes or past exam questions and Claude turns them into one-proposition question cards or multiple-choice cards with an explanation for every option, sorted by chapter. Spaced repetition, a wrong-answer notebook, a calendar of daily study time, backup and an offline copy. Pastel sky blue and pink, with a hand-drawn white cat in glasses reading a pink book.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#c4ebfc">
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><meta name="apple-mobile-web-app-title" content="냥키"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta property="og:title" content="냥키 암기장"><meta property="og:description" content="자료를 넣으면 문제를 내 주는 고양이 암기장">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="#home">냥키</a>
+  <nav aria-label="메뉴">
+    <a href="#home">오늘</a><a href="#add">자료 넣기</a><a href="#cards">카드</a><a href="#notes">오답노트</a><a href="#stats">기록</a>
+  </nav>
+</header>
+<main id="main"><noscript><section class="band cream"><h1>냥키를 열려면 자바스크립트가 필요해요</h1><p>브라우저 설정에서 자바스크립트를 켠 뒤 새로고침해 주세요.</p></section></noscript></main>
+<div id="toast" role="status" hidden></div>
+<dialog id="dlg"></dialog>
+<script id="seed" type="application/json"></script>
+<script src="config.js"></script>
+<script src="cmaps.js"></script>
+<script src="extract.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
