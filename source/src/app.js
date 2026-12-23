@@ -72,7 +72,11 @@ function merge(d) {                   // 다른 기기·백업·파일의 기록
   for (const x of Object.values(d.cards || {})) if (x && (x.del || (typeof x.q === 'string' && x.k))) one(cards, x, x.k);
   for (const x of Object.values(d2(d.cmps))) if (x && (x.del || toCmp(x))) one(cmps, x, 'cmp');
   for (const x of Object.values(d2(d.imgs))) if (x && typeof x.id === 'string' && !imgs[x.id] && IMGOK.test(x.d)) { imgs[x.id] = { id: x.id, d: x.d, w: +x.w || 1, h: +x.h || 1, c: +x.c || 0 }; imgNew.add(x.id); n++; }
-  if (d.prefs && (d.prefs.u || 0) > (prefs.u || 0)) prefs = { ...d.prefs };
+  if (d.prefs) {                       // 설정은 새로운 쪽을 따르고, 서로 이어 둔 냥키(me·home·pair)는 양쪽을 합친다
+    const o = prefs; if ((d.prefs.u || 0) > (prefs.u || 0)) prefs = { ...d.prefs };
+    for (const k of ['me', 'home']) { const v = d.prefs[k] || o[k]; if (v) prefs[k] = v; }
+    const p = [...new Set([...(o.pair || []), ...(d.prefs.pair || [])])]; if (p.length) prefs.pair = p.slice(-5);
+  }
   for (const [day, m] of Object.entries(d2(d.log))) if (/^\d{4}-\d\d-\d\d$/.test(day) && m) {
     const y = log[day] ??= {}; for (const [k, e] of Object.entries(m)) if (Array.isArray(e) && e.every(Number.isFinite) && (!y[k] || e[5] > y[k][5])) { y[k] = e; n++; }
     if (!same(y, m)) back.add('log' + day.slice(0, 4));
@@ -130,7 +134,7 @@ function attach(c) {                   // 계정 저장소에 붙기: 받아서 
       for (const d of Object.keys(log)) if (!have.has('log' + d.slice(0, 4))) dirty.add('log' + d.slice(0, 4));
       if (!have.has('cmp') && Object.keys(cmps).length) dirty.add('cmp');
       if (c.get) for (const x of Object.values(imgs)) if (!x.up) dirty.add('zimg' + x.id);
-      setSync(dirty.size ? '올리는 중' : SAVED); pushSoon(); tidy(c);
+      setSync(dirty.size ? '올리는 중' : SAVED); bindApp(); pushSoon(); tidy(c);
     }
   }, () => { if (live) { col = null; setSync(LATER); } });
   unsub = () => { live = false; try { off?.(); } catch {} };
@@ -270,11 +274,57 @@ const bundle = () => { const f = o => Object.fromEntries(Object.entries(o).filte
 async function receive(text) {
   try {
     const d = JSON.parse(text.trim().replace(MARK, '')); if (d.app !== 'nyangki') throw 0;
-    const { n } = merge(d); allDirty(); await flush(); pushSoon(); if (!S) render(); toast(n ? `기록 ${n}개를 합쳤어요` : '이미 합친 기록이에요');
+    const { n } = takeIn(d); if (IS_PWA && /^https:\/\/claude\.ai\/artifact\/[\w-]+$/.test(d.from?.home)) prefs.home = d.from.home;
+    await flush(); pushSoon(); if (!S) render(); toast(n ? `기록 ${n}개를 합쳤어요` : '이미 합친 기록이에요');
   } catch { toast('기록이 잘려서 읽지 못했어요. 다시 복사해 주세요'); }
 }
 document.addEventListener('paste', e => { const t = e.clipboardData?.getData('text') || ''; if (t.trimStart().startsWith(MARK)) { e.preventDefault(); receive(t); } });
-const sendBox = () => { const n = pending(); return `<div class="row"><a class="btn${n ? ' main' : ''}" id="send" href="${HOME}" target="_blank" rel="noopener">기록 복사하고 냥키 열기</a></div><p class="small" style="margin-top:8px">${n ? `아직 안 보낸 카드가 ${n}장 있어요. ` : ''}열린 냥키에서 Ctrl+V(맥은 ⌘V)를 누르면 합쳐져요.</p>`; };
+/* 클로드 냥키 → 앱: 클로드 안에서는 밖으로 접속할 수 없어서, 앱을 여는 링크 뒤(#from=)에 기록을 담아 보낸다.
+   # 뒤는 서버로 가지 않는다. 처음 한 번만 물어보고, 그다음부터는 묻지 않고 합친다. */
+const APP = 'https://lanaseanlee.github.io/nyangki/', FROM = '#from=', LINKMAX = 30000;
+const thru = async (s, C) => new Uint8Array(await new Response(new Blob([s]).stream().pipeThrough(C)).arrayBuffer());
+const pack64 = async s => { const b = await thru(s, new CompressionStream('deflate-raw')); let t = ''; for (let i = 0; i < b.length; i += 8192) t += String.fromCharCode(...b.subarray(i, i + 8192)); return btoa(t).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const open64 = async t => new TextDecoder().decode(await thru(Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)), new DecompressionStream('deflate-raw')));
+const SLIM = ['id', 'k', 'u', 'del', 'st', 'iv', 'ef', 'due', 'first', 'streak', 'right', 'wrong', 'lastWrong', 'n', 'ct', 'cleared', 'pick'];
+const studied = c => c.first || c.st || c.ct || c.del || Object.keys(c.n || {}).length;
+const sayFrom = () => { if (!prefs.me) { prefs.me = crypto.randomUUID(); dirty.add('decks'); flush(); pushSoon(); } return { id: prefs.me, home: HOME }; };
+async function appLink(all) {          // → { url, n 보낼 카드, lite 카드 내용은 빠졌나 }
+  const cs = Object.values(cards).filter(c => all || c.u > sentAt), rec = cs.filter(studied);
+  const make = async (l, slim) => APP + FROM + await pack64(JSON.stringify({ app: 'nyangki', v: 1, from: sayFrom(), decks, log, cmps, cards: Object.fromEntries(l.map(c => [c.id, slim ? Object.fromEntries(SLIM.filter(k => c[k] !== undefined).map(k => [k, c[k]])) : c])) }));
+  for (const [l, slim] of [[cs, false], [rec, false], [rec, true]]) { const url = await make(l, slim); if (url.length <= LINKMAX) return { url, n: l.length, lite: slim || l.length < cs.length }; }
+  return null;
+}
+const appBox = () => `<div class="row"><a class="btn main" id="toapp" href="${APP}" target="_blank" rel="noopener">냥키 앱에 기록 합치기</a></div><p class="small" id="toappn" style="margin-top:8px"></p>`;
+async function bindApp(all) {
+  if (syncState === '연결 확인 중') return;   // 계정 기록을 받은 뒤에 담는다
+  const a = $('#toapp'), p = $('#toappn'); if (!a) return;
+  const fall = m => { p.innerHTML = esc(m) + ' <button class="plain" id="cpall">카드까지 모두 복사하기</button>'; on('#cpall', () => copy(MARK + JSON.stringify({ app: 'nyangki', v: 1, from: sayFrom(), decks, cards, log, cmps }), '복사했어요. 냥키 앱의 오늘 화면에 붙여넣으세요')); };
+  let l = null; try { l = await appLink(all); } catch {} if (!a.isConnected) return;
+  if (!l) { a.removeAttribute('href'); return fall('기록이 많아 링크에 다 담지 못했어요. 복사해서 냥키 앱에 붙여넣으세요.'); }
+  a.href = l.url; const at = Date.now();
+  if (!all && !l.n) { a.classList.remove('main'); p.innerHTML = '새로 푼 기록이 없어요. <button class="plain" id="again">처음부터 모두 다시 보내기</button>'; on('#again', () => { a.classList.add('main'); bindApp(true); }); }
+  else if (l.lite) fall(`푼 카드 ${l.n}장의 기록이 넘어가요.`); else p.textContent = `카드 ${l.n}장의 기록이 넘어가요.`;
+  a.onclick = () => { sentAt = at; try { localStorage.nyangkiSent = at; } catch {} setTimeout(() => a.isConnected && bindApp(), 1500); };
+}
+function takeIn(d) {                   // 받은 기록 합치기. 기록만 온 카드는 이 기기의 카드에 얹는다
+  let lost = 0; const cs = {};
+  for (const [id, x] of Object.entries(d2(d.cards))) { if (!x || x.id !== id) continue; if (x.del || typeof x.q === 'string') cs[id] = x; else if (cards[id]) { if (!cards[id].del) cs[id] = { ...cards[id], ...x, k: cards[id].k }; } else lost++; }
+  const { n } = merge({ decks: d.decks, cards: cs, log: d.log, cmps: d.cmps }); allDirty(); return { n, lost };
+}
+async function arrive() {              // 앱이 #from= 링크로 열렸을 때
+  if (!location.hash.startsWith(FROM)) return; const t = location.hash.slice(FROM.length); history.replaceState(null, '', '#home');
+  let d; try { d = JSON.parse(await open64(t)); if (d.app !== 'nyangki' || typeof d.from?.id !== 'string') throw 0; } catch { return toast('기록이 잘려서 읽지 못했어요. 클로드 냥키에서 다시 눌러 주세요'); }
+  const go1 = async () => {
+    prefs.pair = [...new Set([...(prefs.pair || []), d.from.id])].slice(-5); if (/^https:\/\/claude\.ai\/artifact\/[\w-]+$/.test(d.from.home)) prefs.home = d.from.home;
+    const { n, lost } = takeIn(d); await flush(); pushSoon(); if (!S) render();
+    toast(lost ? `기록을 합쳤어요. 앱에 없는 카드 ${lost}장은 빠졌으니, 카드를 먼저 넣고 클로드에서 '처음부터 모두 다시 보내기'를 눌러 주세요` : n ? `클로드 냥키 기록을 합쳤어요` : '이미 합친 기록이에요');
+  };
+  if ((prefs.pair || []).includes(d.from.id)) return go1();
+  const g = $('#dlg'), n = Object.keys(d2(d.cards)).length; if (g.open) g.close();
+  g.innerHTML = `<div class="stack"><h2>클로드 냥키 기록을 합칠까요?</h2><p>카드 ${n}장의 기록이 왔어요. 내가 클로드 냥키에서 누른 링크가 맞으면 합치세요. 다음부터는 묻지 않고 바로 합쳐요.</p>${CLOUD && !user ? '<p class="warn">아직 로그인하지 않았어요. 합친 뒤 로그인하면 기록이 계정으로 옮겨져요.</p>' : ''}<div class="row"><button class="main" id="ok1">합치기</button><button id="no1">합치지 않기</button></div></div>`;
+  $('#ok1').onclick = () => { g.close(); go1(); }; $('#no1').onclick = () => g.close(); g.showModal();
+}
+const sendBox = () => { const n = pending(); return `<div class="row"><a class="btn${n ? ' main' : ''}" id="send" href="${esc(IS_PWA ? prefs.home : HOME)}" target="_blank" rel="noopener">기록 복사하고 냥키 열기</a></div><p class="small" style="margin-top:8px">${n ? `아직 안 보낸 카드가 ${n}장 있어요. ` : ''}열린 냥키에서 Ctrl+V(맥은 ⌘V)를 누르면 합쳐져요.${IS_PWA ? ' 휴대폰에서는 오늘 화면 아래쪽 칸에 붙여넣으세요.' : ''}</p>`; };
 const bindSend = () => on('#send', (_, e) => {
   if (!navigator.onLine) { e.preventDefault(); return toast('인터넷에 연결한 뒤 눌러 주세요. 기록은 이 브라우저에 남아 있어요'); }
   copy(bundle(), '복사했어요. 열린 냥키에 붙여넣으세요'); sentAt = Date.now(); try { localStorage.nyangkiSent = sentAt; } catch {}
@@ -334,11 +384,12 @@ function home() {
     <div class="row"><button data-go="${d.id}" ${q.fresh.length + q.review.length + q.learn.length ? '' : 'disabled'}>공부</button><button data-all="${d.id}" ${q.all.length ? '' : 'disabled'}>전체 풀기</button></div>
     ${(d.toc || []).length && q.all.length ? `<details data-toc="${d.id}" ${openToc.has(d.id) ? 'open' : ''}><summary>목차별로 풀기</summary><ul class="toc">${chapters(d.id, q.all).map(([n, cs]) => { const w = cs.filter(isWrong).length, s = cs.filter(c => c.first).length; return `<li><div><b>${esc(n || '목차 없음')}</b><span class="small"><b>모두 ${cs.length}장</b> · 본 카드 ${s}장${w ? `, 오답 ${w}장` : ''}</span></div><div class="row"><button data-sg="${d.id}" data-s="${esc(n)}">공부</button><button data-sa="${d.id}" data-s="${esc(n)}">전체 풀기</button></div></li>`; }).join('')}</ul></details>` : ''}
     ${aiState === 'on' && q.all.some(c => !c.sec) ? `<div class="wide"><button data-org="${d.id}" ${sorting ? 'disabled' : ''}>${sorting === d.id ? '목차로 나누는 중' : '목차별로 정리하기'}</button></div>` : ''}</li>`; }).join('')}</ul></section>` : ''}
-  <section class="band cream"><h2>오프라인과 백업</h2><div class="grid2">
+  <section class="band cream"><h2>${INCLAUDE ? '기록 합치기와 백업' : '오프라인과 백업'}</h2><div class="grid2">
+    ${INCLAUDE ? `<div><h3>냥키 앱과 기록 합치기</h3><p>누르면 냥키 앱이 열리면서 여기서 푼 기록이 합쳐져요. 이어지는 기기에서 앱에 로그인해 두세요.</p>${appBox()}</div>` : IS_PWA && prefs.home ? `<div><h3>클로드 냥키로 보내기</h3><p>앱에서 푼 기록을 클로드 냥키에도 합쳐요.</p>${sendBox()}</div>` : ''}
     ${INCLAUDE ? `<div><h3>인터넷 없이 쓰기</h3><p>지금 카드가 모두 담긴 파일 하나를 받아요. 컴퓨터의 Chrome이나 Edge에서 열면 인터넷 없이도 풀 수 있어요. 휴대폰에서는 파일이 제대로 열리지 않을 수 있으니 이 화면을 그대로 쓰세요.</p><button id="off">오프라인 파일 받기</button></div>`
       : IS_PWA ? `<div><h3>${user ? '자동 저장' : '이 기기에 저장 중'}</h3><p>${user ? '오프라인에서 푼 기록은 인터넷에 연결되면 자동으로 계정에 올라가요.' : CLOUD ? '로그인하면 기록이 계정에 자동으로 저장되고 다른 기기에서도 이어져요.' : '카드와 기록은 이 기기 안에만 저장돼요. 가끔 백업을 받아 두세요.'}</p>${CLOUD ? `<button data-acct>${user ? '계정 보기' : '로그인'}</button>` : ''}</div>`
       : `<div><h3>온라인 기록과 합치기</h3><p>푼 기록은 이 브라우저에 저장돼 있어요. 인터넷이 될 때 온라인 냥키로 보내세요.</p>${IS_FILE ? sendBox() : ''}</div>`}
-    <div><h3>백업하고 합치기</h3><p>${INCLAUDE ? '오프라인 파일에서 복사한 기록은 이 화면 아무 데나 붙여넣으면 합쳐져요. 휴대폰에서는 아래 칸에 붙여넣으세요.' : '다른 기기로 옮길 때는 백업 파일을 써도 돼요.'}</p>${INCLAUDE ? '<input type="text" id="rx" aria-label="오프라인 기록 붙여넣기" placeholder="오프라인 기록 붙여넣기" style="margin-bottom:10px">' : ''}<div class="row"><button id="bak">백업 받기</button><button id="res">불러오기</button><input type="file" id="resf" accept=".json,application/json" hidden></div></div>
+    <div><h3>백업하고 합치기</h3><p>${INCLAUDE ? '앱이나 오프라인 파일에서 복사한 기록은 이 화면 아무 데나 붙여넣으면 합쳐져요. 휴대폰에서는 아래 칸에 붙여넣으세요.' : '다른 기기로 옮길 때는 백업 파일을 써도 돼요.'}</p>${INCLAUDE || IS_PWA ? '<input type="text" id="rx" aria-label="복사한 기록 붙여넣기" placeholder="복사한 기록 붙여넣기" style="margin-bottom:10px">' : ''}<div class="row"><button id="bak">백업 받기</button><button id="res">불러오기</button><input type="file" id="resf" accept=".json,application/json" hidden></div></div>
     <div><h3>안키로 내보내기</h3><p>안키의 파일 가져오기에서 열 수 있는 텍스트 파일이에요.${every.some(c => c.img) ? ' 그림 가리기 카드는 빠져요.' : ''}${every.some(c => figIds(c).length) ? ' 문제에 붙은 그림은 옮겨지지 않아요.' : ''}</p><button id="anki" ${every.length ? '' : 'disabled'}>안키 파일 받기</button></div>
     <div><label><span>하루에 새로 볼 카드 수</span><input type="number" id="newmax" min="0" max="999" value="${esc(prefs.newMax)}" style="max-width:140px"></label>${INCLAUDE || user ? `<p class="small" id="sync" style="margin-top:10px">${esc(syncState)}</p>` : ''}</div>
   </div></section>`;
@@ -348,7 +399,7 @@ function home() {
   on('[data-sg]', e => begin({ deck: e.dataset.sg, sec: e.dataset.s })); on('[data-sa]', e => cram(todo(e.dataset.sa, e.dataset.s).all)); on('[data-org]', e => organize(decks[e.dataset.org]));
   on('[data-toc]', e => e.open ? openToc.add(e.dataset.toc) : openToc.delete(e.dataset.toc), 'toggle'); on('[data-all]', e => cram(todo(e.dataset.all).all));
   on('#newmax', e => { prefs.newMax = Math.min(999, Math.max(0, parseInt(e.value) || 0)); prefs.u = Date.now(); dirty.add('decks'); flush(); pushSoon(); render(); }, 'change');
-  on('[data-acct]', account); bindSend(); on('#rx', e => { const t = e.value; if (t.trim()) { e.value = ''; receive(t); } }, 'change');
+  on('[data-acct]', account); bindSend(); bindApp(); on('#rx', e => { const t = e.value; if (t.trim()) { e.value = ''; receive(t); } }, 'change');
   on('#bak', () => save(`냥키-백업-${stamp()}.json`, JSON.stringify(dump())));
   on('#res', () => $('#resf').click());
   on('#resf', async e => {
@@ -934,7 +985,7 @@ function study() {
   const c = cards[S.cur];
   if (!c || c.del) {
     if (c?.del) return next();
-    main.innerHTML = `<div class="study done"><img src="cat.webp" alt="책을 읽는 고양이"><h1>${S.n ? '다 풀었어요' : '지금 볼 카드가 없어요'}</h1>${S.n ? `<p>${S.n}번 풀어서 ${S.ok}번 맞히고 ${S.miss}번 틀렸어요.</p>` : ''}<div class="row">${S.miss ? '<button class="main" id="nt">오답노트 보기</button>' : ''}<button id="hm">처음으로</button>${S.undo.length ? '<button class="plain" id="un">되돌리기</button>' : ''}</div>${IS_FILE && S.n ? `<div style="margin-top:26px">${sendBox()}</div>` : ''}</div>`; bindSend();
+    main.innerHTML = `<div class="study done"><img src="cat.webp" alt="책을 읽는 고양이"><h1>${S.n ? '다 풀었어요' : '지금 볼 카드가 없어요'}</h1>${S.n ? `<p>${S.n}번 풀어서 ${S.ok}번 맞히고 ${S.miss}번 틀렸어요.</p>` : ''}<div class="row">${S.miss ? '<button class="main" id="nt">오답노트 보기</button>' : ''}<button id="hm">처음으로</button>${S.undo.length ? '<button class="plain" id="un">되돌리기</button>' : ''}</div>${IS_FILE && S.n ? `<div style="margin-top:26px">${sendBox()}</div>` : INCLAUDE && S.n ? `<div style="margin-top:26px">${appBox()}</div>` : ''}</div>`; bindSend(); bindApp();
     on('#nt', () => go('notes')); on('#hm', () => go('home')); on('#un', undo); return;
   }
   const multi = c.t === 'c' && c.ans.length > 1, o = S.open;
@@ -1098,7 +1149,7 @@ function demo() {
   try { const d = await idb('readonly', st => st.get('dev')); d ? DEV = d : await idb('readwrite', st => st.put(DEV, 'dev')); } catch {}
   try { const s = $('#seed').textContent.trim(); if (s) { const d = JSON.parse(s); seedAt = d.at || 0; if (merge(d).n) flush(); } } catch {}
   pickAI(); if (CLOUD) cloud().catch(() => user && setSync(LATER));
-  render(); connect().catch(() => setSync('이 기기에만 저장됨'));
+  render(); if (IS_PWA) { arrive(); addEventListener('hashchange', arrive); } connect().catch(() => setSync('이 기기에만 저장됨')).then(() => bindApp());
   if (INCLAUDE) {
     claude.use('downloads').then(d => downloads = d).catch(() => {});
     claude.use('sample').then(async s => { AI = s; if (s) try { maxImg = (await s.limits()).images?.maxCount || 0; } catch {} aiState = s ? 'on' : 'off'; }).catch(() => aiState = 'off').then(() => {
