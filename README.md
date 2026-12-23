@@ -8,6 +8,8 @@
 
 ## 계정 켜기 (Firebase, 무료 요금제)
 
+`setup/firebase.py`를 Google Cloud Shell에서 실행하면 아래 1, 3, 4, 5번을 한 번에 해 줘요. 직접 하려면 이 순서대로 하세요.
+
 1. https://console.firebase.google.com 에서 프로젝트를 만들어요. 결제 수단은 연결하지 않아도 돼요.
 2. 웹 앱(`</>`)을 추가하고, 나온 `firebaseConfig` 값을 `docs/config.js`의 `firebase:`에 넣어요. 다시 빌드할 때 지워지지 않게 `source/src-pwa/config.js`에도 똑같이 넣어요.
 3. Authentication에서 Google과 이메일/비밀번호 로그인을 켜고, 승인된 도메인에 `내아이디.github.io`를 추가해요.
