@@ -4,7 +4,7 @@
 하는 일: 프로젝트 만들기 → 웹 앱 → 이메일/Google 로그인 → 기록 저장소와 규칙 → AI Logic
 결제 계정은 연결하지 않는다. 여러 번 실행해도 이미 끝난 단계는 건너뛴다.
 """
-import json, os, secrets, subprocess, sys, time, urllib.error, urllib.request
+import hashlib, json, os, secrets, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
 
 DOMAIN = 'lanaseanlee.github.io'
@@ -14,7 +14,9 @@ IDT = os.environ.get('NY_IDT', 'https://identitytoolkit.googleapis.com')
 RULE = os.environ.get('NY_RULE', 'https://firebaserules.googleapis.com')
 RULES_URL = os.environ.get('NY_RULES_URL', 'https://raw.githubusercontent.com/lanaseanlee/nyangki/main/firestore.rules')
 AI = os.environ.get('NY_AI', 'https://firebasevertexai.googleapis.com')
-MODEL = 'gemini-3.8-flash'
+MODEL = 'gemini-3.5-flash-lite'
+AC = os.environ.get('NY_AC', 'https://firebaseappcheck.googleapis.com')
+RC = os.environ.get('NY_RC', 'https://recaptchaenterprise.googleapis.com')
 WAIT = float(os.environ.get('NY_WAIT', '3'))
 failed = []
 
@@ -154,7 +156,10 @@ def ask():  # 앱과 똑같은 방법으로 AI를 불러 본다. 되면 '', 아�
             r.read()
             return ''
     except urllib.error.HTTPError as e:
-        return f"{e.code} {e.read().decode('utf8', 'replace')[:400]}"
+        t = e.read().decode('utf8', 'replace')
+        return '' if 'App Check' in t else f'{e.code} {t[:400]}'  # 앱 확인에서 막힌 것은 AI가 켜졌다는 뜻이다
+    except OSError as e:
+        return f'대답이 늦어요: {e}'
 
 
 def works(n=5):
@@ -188,6 +193,20 @@ def ailogic():
     raise RuntimeError(why + '\n  ' + '\n  '.join(tried))
 
 
+def appcheck():  # 이 앱 주소에서 온 요청만 AI를 쓰게 한다. 남이 무료 한도를 쓰지 못하게 막는 장치
+    gcloud('services', 'enable', 'firebaseappcheck.googleapis.com', 'recaptchaenterprise.googleapis.com', f'--project={PID}')
+    ks = retry(lambda: call('GET', f'{RC}/v1/projects/{PID}/keys')).get('keys', [])
+    k = next((k for k in ks if k.get('displayName') == 'nyangki-web'), None) or call('POST', f'{RC}/v1/projects/{PID}/keys', {
+        'displayName': 'nyangki-web', 'webSettings': {'allowedDomains': [DOMAIN], 'integrationType': 'SCORE'}})
+    site = k['name'].split('/')[-1]
+    u = f'{AC}/v1/projects/{PID}/apps/{APP}/recaptchaEnterpriseConfig?updateMask='
+    try:  # 무료 요금제의 점수는 0.1, 0.3, 0.7, 0.9뿐이라 0.1(봇이 거의 확실함)만 막는다
+        retry(lambda: call('PATCH', u + 'siteKey,riskAnalysis', {'siteKey': site, 'riskAnalysis': {'minValidScore': 0.3}}))
+    except Api:
+        retry(lambda: call('PATCH', u + 'siteKey', {'siteKey': site}))
+    return site
+
+
 if __name__ == '__main__':
     MAIL = gcloud('config', 'get-value', 'account', ok=True)
     if not MAIL or MAIL == '(unset)':
@@ -205,8 +224,12 @@ if __name__ == '__main__':
     step('기록 저장소', database)
     step('본인 기록만 보는 규칙', rules)
     step('AI 켜고 확인하기', ailogic)
+    SITE = step('앱 확인(App Check)', appcheck)
     keep = ('apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId')
     print('\n━━━━ 여기부터 복사해서 Claude에게 보내 주세요 ━━━━')
     print(json.dumps({k: CFG[k] for k in keep if CFG.get(k)}, indent=1))
+    if SITE:
+        print('사이트 키:', SITE)
+        print('확인 번호:', hashlib.sha256(SITE.encode()).hexdigest()[:8])
     print('안된 단계:', ', '.join(failed) or '없음')
     print('━━━━ 여기까지 ━━━━')

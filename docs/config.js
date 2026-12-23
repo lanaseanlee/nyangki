@@ -9,8 +9,10 @@ window.NYANGKI_CLOUD = {
     messagingSenderId: '829019979838',
     appId: '1:829019979838:web:0b9017c0bfd82e3ffed16f',
   },
-  // AI로 카드 만들기 (Firebase 콘솔에서 AI Logic을 켠 뒤에만 동작). 쓰지 않으려면 ''
-  model: 'gemini-3.8-flash',
-  // App Check를 켰다면 reCAPTCHA Enterprise 사이트 키
+  // AI로 카드 만들기 (Firebase 콘솔에서 AI Logic을 켠 뒤에만 동작). 쓰지 않으려면 둘 다 []
+  // 앞의 모델이 막히거나 늦으면 다음 모델을 써요. fast는 보통, deep은 '더 꼼꼼하게'
+  fast: ['gemini-3.5-flash-lite', 'gemini-3.6-flash'],
+  deep: ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'],
+  // 앱 확인(App Check)용 reCAPTCHA Enterprise 사이트 키. 공개돼도 되는 값이에요
   recaptchaKey: '',
 };

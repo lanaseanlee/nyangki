@@ -316,7 +316,7 @@ function home() {
 const stamp = () => { const d = new Date(); return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, 0)}${String(d.getDate()).padStart(2, 0)}`; };
 
 /* ───────── 자료 넣기 ───────── */
-let AI = null, aiState = INCLAUDE ? 'wait' : CLOUD?.model ? 'login' : 'off', maxImg = 0;
+let AI = null, aiState = INCLAUDE ? 'wait' : CLOUD?.fast?.length ? 'login' : 'off', maxImg = 0;
 let files = []; // {name,text,images,state}
 let draft = { mode: 'b', deck: '', text: '', much: '보통', deep: 'default', ask: '' };
 try { Object.assign(draft, JSON.parse(localStorage.nyangkiDraft || '{}')); } catch {}
@@ -420,7 +420,7 @@ function parts() {
   for (let i = 0; i < im.length; i += n) ps.push({ text: '', images: im.slice(i, i + n) });
   return ps;
 }
-const ERR = { rate_limited: '' + AINAME + ' 사용 한도에 닿았어요. 잠시 뒤에 이어서 만들 수 있어요.', not_granted: 'Claude 사용이 허용되지 않았어요. 새로고침한 뒤 허용을 눌러 주세요.', sampling_disabled: '이 계정에서는 Claude로 카드를 만들 수 없어요.', cloud_ai_off: 'AI가 아직 켜져 있지 않아요. 앱을 만든 사람에게 알려 주세요.', session_expired: '로그인이 풀렸어요. 다시 로그인해 주세요.', refused: '이 묶음은 ' + AINAME + '가 답하지 않았어요. 건너뛰고 이어서 만들 수 있어요.', image_rejected: '읽을 수 없는 사진이 있어요. 건너뛰고 이어서 만들 수 있어요.' };
+const ERR = { rate_limited: '' + AINAME + ' 사용 한도에 닿았어요. 잠시 뒤에 이어서 만들 수 있어요.', not_granted: 'Claude 사용이 허용되지 않았어요. 새로고침한 뒤 허용을 눌러 주세요.', sampling_disabled: '이 계정에서는 Claude로 카드를 만들 수 없어요.', app_check: '이 브라우저를 확인하지 못했어요. 광고 차단이나 시크릿 모드를 끄고 새로고침한 뒤 다시 해 주세요.', cloud_ai_off: 'AI가 아직 켜져 있지 않아요. 앱을 만든 사람에게 알려 주세요.', session_expired: '로그인이 풀렸어요. 다시 로그인해 주세요.', refused: '이 묶음은 ' + AINAME + '가 답하지 않았어요. 건너뛰고 이어서 만들 수 있어요.', image_rejected: '읽을 수 없는 사진이 있어요. 건너뛰고 이어서 만들 수 있어요.' };
 async function run() {
   const j = job; j.err = ''; j.on = true; j.ctl = new AbortController(); drawJob();
   if (!j.toc) {
@@ -754,7 +754,7 @@ async function become(u) {             // 로그인한 사람이 바뀌면 저�
     const s = await idb('readonly', st => st.get(slot)).catch(() => null); if (s) merge(JSON.parse(s));
     if (guest) { merge(guest); await flush(); await idb('readwrite', st => st.delete('state')); toast('이 기기에 있던 카드와 기록을 계정으로 옮겼어요'); }
   }
-  aiState = u && cl.sample ? 'on' : CLOUD.model ? 'login' : 'off'; AI = u ? cl.sample : null; maxImg = 4;
+  aiState = u && cl.sample ? 'on' : CLOUD.fast?.length ? 'login' : 'off'; AI = u ? cl.sample : null; maxImg = 4;
   syncState = u ? navigator.onLine ? '연결 확인 중' : LATER : ''; drawAcct(); if (!$('#dlg').open || !u) render();
   if (u) attach(cl.collection(u.uid));
 }

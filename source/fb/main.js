@@ -7,27 +7,44 @@ import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-ch
 
 export function start(cfg, onUser) {
   const app = initializeApp(cfg.firebase);
-  if (cfg.recaptchaKey) initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(cfg.recaptchaKey), isTokenAutoRefreshEnabled: true });
   const auth = getAuth(app); auth.languageCode = 'ko';
   const db = initializeFirestore(app, {});
   if (cfg.emulator) { connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true }); connectFirestoreEmulator(db, '127.0.0.1', 8085); }
   onAuthStateChanged(auth, u => onUser(u && { uid: u.uid, email: u.email || '' }));
   const col = uid => collection(db, 'users', uid, 'data');
   const wrap = d => ({ id: d.id, metadata: d.metadata, data: () => { try { return JSON.parse(d.data().j); } catch { return {}; } } });
-  const fail = e => {
+  const why = e => {
     const s = e?.customErrorData?.status, m = String(e?.message || '');
-    throw { code: e?.name === 'AbortError' || /abort/i.test(m) ? 'cancelled' : s === 429 || /quota|\b429\b/i.test(m) ? 'rate_limited' : s === 401 || s === 403 || /config not found/i.test(m) ? 'cloud_ai_off' : /blocked|SAFETY|PROHIBITED/i.test(m) ? 'refused' : 'network', message: m };
+    return e?.code === 'slow' ? 'slow' : e?.name === 'AbortError' || /abort/i.test(m) ? 'cancelled' : s === 429 || /quota|\b429\b/i.test(m) ? 'rate_limited' : /app ?check/i.test(m) ? 'app_check' : s === 401 || s === 403 || /config not found/i.test(m) ? 'cloud_ai_off' : /blocked|SAFETY|PROHIBITED/i.test(m) ? 'refused' : 'network';
   };
   const b64 = b => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.onerror = no; r.readAsDataURL(b); });
-  async function sample(text, o = {}) {
+  // 무료 한도에 걸리거나 대답이 늦으면 다음 모델로 넘어간다. 안된 모델은 5분 쉬게 한다
+  const rest = {}; let ai = null;
+  const FIRST = cfg.firstWait || 5e4;
+  async function once(name, parts, o, last) {
+    const ctl = new AbortController(), stop = () => ctl.abort(); let slow = false, all = '', end = '';
+    if (o.signal?.aborted) throw { name: 'AbortError' }; o.signal?.addEventListener('abort', stop);
+    const t = last ? 0 : setTimeout(() => { slow = true; stop(); }, FIRST);
     try {
-      const m = getGenerativeModel(getAI(app, { backend: new GoogleAIBackend() }), { model: cfg.model });
-      const parts = [{ text }]; for (const i of o.images || []) parts.push({ inlineData: { mimeType: i.type || 'image/jpeg', data: await b64(i) } });
-      const r = await m.generateContentStream({ contents: [{ role: 'user', parts }] }, o.signal ? { signal: o.signal } : undefined);
-      let all = '', end = '';
-      for await (const c of r.stream) { if (o.signal?.aborted) throw { name: 'AbortError' }; all += c.text(); end = c.candidates?.[0]?.finishReason || end; o.onText?.({ text: all }); }
+      const r = await getGenerativeModel(ai, { model: name }).generateContentStream({ contents: [{ role: 'user', parts }] }, { signal: ctl.signal });
+      r.response.catch(() => {});
+      for await (const c of r.stream) { if (o.signal?.aborted) throw { name: 'AbortError' }; const x = c.text(); if (x) clearTimeout(t); all += x; end = c.candidates?.[0]?.finishReason || end; o.onText?.({ text: all }); }
       return { text: all, truncated: end === 'MAX_TOKENS' };
-    } catch (e) { fail(e); }
+    } catch (e) { throw { code: slow && !o.signal?.aborted ? 'slow' : why(e), message: String(e?.message || ''), some: !!all }; }
+    finally { clearTimeout(t); o.signal?.removeEventListener('abort', stop); }
+  }
+  async function sample(text, o = {}) {
+    if (!ai) {                         // 앱 확인은 AI를 처음 쓸 때만 켠다(오프라인과 로그인에는 필요 없다)
+      if (cfg.recaptchaKey) initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(cfg.recaptchaKey), isTokenAutoRefreshEnabled: false });
+      ai = getAI(app, { backend: new GoogleAIBackend() });
+    }
+    const parts = [{ text }]; for (const i of o.images || []) parts.push({ inlineData: { mimeType: i.type || 'image/jpeg', data: await b64(i) } });
+    const list = o.modelTier === 'complex' ? cfg.deep : cfg.fast, now = Date.now(), ready = list.filter(m => !(rest[m] > now)), go = ready.length ? ready : list; let err;
+    for (let i = 0; i < go.length; i++) {
+      try { return await once(go[i], parts, o, i === go.length - 1); }
+      catch (e) { err = e; if (e.some || !/^(slow|rate_limited|network)$/.test(e.code)) break; rest[go[i]] = Date.now() + 3e5; }
+    }
+    throw { ...err, code: err.code === 'slow' ? 'network' : err.code };
   }
   return {
     google: () => signInWithPopup(auth, new GoogleAuthProvider()),
@@ -39,6 +56,6 @@ export function start(cfg, onUser) {
       doc: k => ({ set: v => setDoc(doc(col(uid), k), { j: JSON.stringify(v) }) }),
       onSnapshot: (f, no) => onSnapshot(col(uid), { includeMetadataChanges: true }, s => f({ metadata: s.metadata, docs: s.docs.map(wrap), docChanges: () => s.docChanges().map(c => ({ type: c.type, doc: wrap(c.doc) })) }), no),
     }),
-    sample: cfg.model ? sample : null,
+    sample: cfg.fast?.length ? sample : null,
   };
 }
