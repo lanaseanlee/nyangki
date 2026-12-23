@@ -138,10 +138,22 @@ function attach(c) {                   // 계정 저장소에 붙기: 받아서 
 
 // 그림은 목록과 함께 받지 않고, 카드가 쓰는데 이 기기에 없는 것만 하나씩 받는다
 let fetching = false;
+let pack = 0;
+async function packPics() {            // 클로드 안에서는 함께 올려 둔 그림 묶음에서 가져온다
+  if (pack || ![...needImgs()].some(id => !imgs[id])) return; pack = 1;
+  try { await new Promise((ok, no) => { const x = document.createElement('script'); x.src = 'figs.js'; x.onload = ok; x.onerror = no; document.head.append(x); }); } catch { return; }
+  const need = needImgs(), got = Object.fromEntries(Object.entries(window.NFIGS || {}).filter(([id]) => need.has(id))); window.NFIGS = null;
+  if (merge({ imgs: got }).n) { flush(); redrawPics(); }
+}
+const redrawPics = () => {
+  if (!S && view() !== 'add' && view() !== 'pic' && !$('#dlg').open) { const y = scrollY; render(); scrollTo(0, y); }
+  else if (S && cards[S.cur] && (cards[S.cur].img || figIds(cards[S.cur]).length) && !$('#mx')?.textContent) { const y = scrollY; study(); scrollTo(0, y); }
+};
 async function fetchPics(c) {
+  if (INCLAUDE) return packPics();
   if (!c.get || fetching) return; fetching = true; let got = 0;
   try { for (const id of needImgs()) if (!imgs[id] && col === c) { const d = await c.get('zimg' + id); if (col !== c) break; if (d && merge(d).n && imgs[id]) { imgs[id].up = 1; if (++got % 20 === 0) flush(); } } } catch {}
-  fetching = false; if (got) { flush(); if (!S && view() !== 'add' && view() !== 'pic' && !$('#dlg').open) { const y = scrollY; render(); scrollTo(0, y); } else if (S && cards[S.cur] && (cards[S.cur].img || figIds(cards[S.cur]).length) && !$('#mx')?.textContent) { const y = scrollY; study(); scrollTo(0, y); } }
+  fetching = false; if (got) { flush(); redrawPics(); }
 }
 async function tidy(c) {               // 카드가 모두 지워진 지 하루 넘은 그림은 비운다
   await fetchPics(c); const need = needImgs(), old = Date.now() - DAY;
