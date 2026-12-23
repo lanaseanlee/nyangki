@@ -1,7 +1,7 @@
 // 냥키 계정: Firebase 로그인 + Firestore 저장 + (켜져 있으면) Gemini. `npm run build` → ../src-pwa/cloud.js
 import { initializeApp } from 'firebase/app';
 import { getAuth, connectAuthEmulator, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, deleteUser } from 'firebase/auth';
-import { initializeFirestore, connectFirestoreEmulator, collection, doc, setDoc, getDocs, deleteDoc, onSnapshot } from 'firebase/firestore';
+import { initializeFirestore, connectFirestoreEmulator, collection, doc, setDoc, getDoc, getDocs, deleteDoc, onSnapshot, query, where, documentId } from 'firebase/firestore';
 import { getAI, getGenerativeModel, GoogleAIBackend } from 'firebase/ai';
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
 
@@ -53,8 +53,9 @@ export function start(cfg, onUser) {
     fresh: () => Date.now() - Date.parse(auth.currentUser?.metadata.lastSignInTime || 0) < 24e4,
     async remove() { const u = auth.currentUser; for (const d of (await getDocs(col(u.uid))).docs) await deleteDoc(d.ref); await deleteUser(u); },
     collection: uid => ({
+      get: async k => { const d = await getDoc(doc(col(uid), k)); return d.exists() ? JSON.parse(d.data().j) : null; }, del: k => deleteDoc(doc(col(uid), k)),
       doc: k => ({ set: v => setDoc(doc(col(uid), k), { j: JSON.stringify(v) }) }),
-      onSnapshot: (f, no) => onSnapshot(col(uid), { includeMetadataChanges: true }, s => f({ metadata: s.metadata, docs: s.docs.map(wrap), docChanges: () => s.docChanges().map(c => ({ type: c.type, doc: wrap(c.doc) })) }), no),
+      onSnapshot: (f, no) => onSnapshot(query(col(uid), where(documentId(), '<', 'zimg')), { includeMetadataChanges: true }, s => f({ metadata: s.metadata, docs: s.docs.map(wrap), docChanges: () => s.docChanges().map(c => ({ type: c.type, doc: wrap(c.doc) })) }), no),
     }),
     sample: cfg.fast?.length ? sample : null,
   };

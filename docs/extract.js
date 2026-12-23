@@ -11,9 +11,17 @@ const Extract = (() => {
   const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
   class CMaps { async fetch({ name }) { const m = window.KCMAPS[name]; if (!m) throw Error('cmap ' + name); return { cMapData: bytes(m), compressionType: 1 }; } }
 
+  async function open(file) {
+    const lib = await pdfjs(); return lib.getDocument({ data: await file.arrayBuffer(), CMapReaderFactory: CMaps, cMapUrl: 'x/', cMapPacked: true, useWorkerFetch: false, isEvalSupported: false }).promise;
+  }
+  async function page(doc, n, max) {     // 한 쪽을 그림으로
+    const p = await doc.getPage(n), v = p.getViewport({ scale: 1 }), vp = p.getViewport({ scale: Math.min(4, max / Math.max(v.width, v.height)) });
+    const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+    await p.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise; p.cleanup(); return c;
+  }
   async function pdf(file, tell) {
     const lib = await pdfjs();
-    const doc = await lib.getDocument({ data: await file.arrayBuffer(), CMapReaderFactory: CMaps, cMapUrl: 'x/', cMapPacked: true, useWorkerFetch: false, isEvalSupported: false }).promise;
+    const doc = await open(file);
     let text = ''; const images = [];
     for (let n = 1; n <= doc.numPages; n++) {
       tell(`${n}/${doc.numPages}쪽 읽는 중`);
@@ -61,7 +69,7 @@ const Extract = (() => {
     return t.includes('\ufffd') ? new TextDecoder('euc-kr').decode(b) : t;
   }
 
-  return async function (file, tell = () => {}) {
+  return Object.assign(async function (file, tell = () => {}) {
     const ext = file.name.split('.').pop().toLowerCase();
     if (ext === 'pdf' || file.type === 'application/pdf') return pdf(file, tell);
     if (/^image\/(jpeg|png|webp|gif)$/.test(file.type)) return { text: '', images: [file] };
@@ -72,5 +80,5 @@ const Extract = (() => {
     if (ext === 'docx') return { text: xml(Object.values(await unzip(file, /^word\/document\.xml$/))[0] || '', 'w'), images: [] };
     if (/^(txt|md|csv|tsv)$/.test(ext) || file.type.startsWith('text/')) return { text: await plain(file), images: [] };
     throw Error('PDF, PPTX, DOCX, TXT, 사진만 읽을 수 있어요. 한글(HWP) 파일은 PDF로 저장해서 넣어 주세요');
-  };
+  }, { open, page });
 })();
