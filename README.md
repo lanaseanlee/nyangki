@@ -21,3 +21,6 @@
 ## 함께 쓴 것
 
 글꼴 Jua (SIL Open Font License), PDF.js (Apache License 2.0), Firebase JS SDK (Apache License 2.0)
+
+## 잠근 덱
+`docs/p/`에는 주인만 풀 수 있게 AES-256-GCM으로 잠근 덱이 들어 있어요. 앱은 `#key=` 링크로 열쇠를 한 번 받으면 새 덱을 저절로 받아 와요. 덱을 넣을 때는 `NYANGKI_KEY=<열쇠> node source/lock.mjs docs 덱.json`을 써요. 열쇠와 원래 덱 파일은 저장소에 넣지 않아요.
