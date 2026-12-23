@@ -14,5 +14,5 @@ window.NYANGKI_CLOUD = {
   fast: ['gemini-3.5-flash-lite', 'gemini-3.6-flash'],
   deep: ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'],
   // 앱 확인(App Check)용 reCAPTCHA Enterprise 사이트 키. 공개돼도 되는 값이에요
-  recaptchaKey: '',
+  recaptchaKey: '6LfBN08uAAAAADshcnh4_CaTEyrVQjGVxXQZnfiC',
 };
