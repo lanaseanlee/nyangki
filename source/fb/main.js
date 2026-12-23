@@ -16,7 +16,7 @@ export function start(cfg, onUser) {
   const wrap = d => ({ id: d.id, metadata: d.metadata, data: () => { try { return JSON.parse(d.data().j); } catch { return {}; } } });
   const fail = e => {
     const s = e?.customErrorData?.status, m = String(e?.message || '');
-    throw { code: e?.name === 'AbortError' || /abort/i.test(m) ? 'cancelled' : s === 429 || /quota|\b429\b/i.test(m) ? 'rate_limited' : s === 401 || s === 403 ? 'cloud_ai_off' : /blocked|SAFETY|PROHIBITED/i.test(m) ? 'refused' : 'network', message: m };
+    throw { code: e?.name === 'AbortError' || /abort/i.test(m) ? 'cancelled' : s === 429 || /quota|\b429\b/i.test(m) ? 'rate_limited' : s === 401 || s === 403 || /config not found/i.test(m) ? 'cloud_ai_off' : /blocked|SAFETY|PROHIBITED/i.test(m) ? 'refused' : 'network', message: m };
   };
   const b64 = b => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.onerror = no; r.readAsDataURL(b); });
   async function sample(text, o = {}) {

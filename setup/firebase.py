@@ -13,6 +13,8 @@ FB = os.environ.get('NY_FB', 'https://firebase.googleapis.com')
 IDT = os.environ.get('NY_IDT', 'https://identitytoolkit.googleapis.com')
 RULE = os.environ.get('NY_RULE', 'https://firebaserules.googleapis.com')
 RULES_URL = os.environ.get('NY_RULES_URL', 'https://raw.githubusercontent.com/lanaseanlee/nyangki/main/firestore.rules')
+AI = os.environ.get('NY_AI', 'https://firebasevertexai.googleapis.com')
+MODEL = 'gemini-3.8-flash'
 WAIT = float(os.environ.get('NY_WAIT', '3'))
 failed = []
 
@@ -144,6 +146,48 @@ def rules():
         call('POST', f'{RULE}/v1/projects/{PID}/releases', rel)
 
 
+def ask():  # 앱과 똑같은 방법으로 AI를 불러 본다. 되면 '', 아니면 이유
+    q = urllib.request.Request(f'{AI}/v1beta/projects/{PID}/models/{MODEL}:generateContent', method='POST', data=json.dumps({
+        'contents': [{'role': 'user', 'parts': [{'text': '한 단어로 인사해'}]}]}).encode(), headers={'Content-Type': 'application/json', 'x-goog-api-key': CFG['apiKey']})
+    try:
+        with urllib.request.urlopen(q, timeout=90) as r:
+            r.read()
+            return ''
+    except urllib.error.HTTPError as e:
+        return f"{e.code} {e.read().decode('utf8', 'replace')[:400]}"
+
+
+def works(n=5):
+    for _ in range(n):
+        why = ask()
+        if not why:
+            return ''
+        time.sleep(WAIT * 3)
+    return why
+
+
+def ailogic():
+    if not ask():
+        return
+    gcloud('services', 'enable', 'firebasevertexai.googleapis.com', 'generativelanguage.googleapis.com', f'--project={PID}')
+    u = f'{AI}/v1beta/projects/{PID}/locations/global/config?updateMask=generativeLanguageConfig'
+    tried = []
+
+    def with_key():  # 예전 방식: Gemini 전용으로 제한한 키를 구글 서버에만 등록한다(앱에는 넣지 않는다)
+        gcloud('services', 'enable', 'apikeys.googleapis.com', f'--project={PID}')
+        k = gcloud('services', 'api-keys', 'create', '--display-name=nyangki-ai-logic', '--api-target=service=generativelanguage.googleapis.com', f'--project={PID}', '--format=value(response.keyString)')
+        call('PATCH', u, {'generativeLanguageConfig': {'apiKey': k}})
+    for f in (lambda: provision(firebaseAiLogicInput={}), lambda: call('PATCH', u, {'generativeLanguageConfig': {}}), with_key):
+        try:
+            f()
+        except Exception as e:
+            tried.append(str(e)[:300])
+        why = works()
+        if not why:
+            return
+    raise RuntimeError(why + '\n  ' + '\n  '.join(tried))
+
+
 if __name__ == '__main__':
     MAIL = gcloud('config', 'get-value', 'account', ok=True)
     if not MAIL or MAIL == '(unset)':
@@ -160,7 +204,7 @@ if __name__ == '__main__':
     step('로그인 주소 등록', domains)
     step('기록 저장소', database)
     step('본인 기록만 보는 규칙', rules)
-    step('AI Logic', lambda: provision(firebaseAiLogicInput={}))
+    step('AI 켜고 확인하기', ailogic)
     keep = ('apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId')
     print('\n━━━━ 여기부터 복사해서 Claude에게 보내 주세요 ━━━━')
     print(json.dumps({k: CFG[k] for k in keep if CFG.get(k)}, indent=1))
