@@ -54,10 +54,12 @@ function blend(a, b) {
   const n = { ...tally(a) }; for (const [k, e] of Object.entries(tally(b))) if (!n[k] || e[2] > n[k][2]) n[k] = e;
   y.n = n; const first = Math.min(a.first || Infinity, b.first || Infinity); if (first < Infinity) y.first = first;
   const c = (b.ct || 0) > (a.ct || 0) ? b : a; if (c.ct) { y.ct = c.ct; y.cleared = c.cleared; }
+  for (const k of ['fig', 'figx', 'src']) if (y[k] === undefined) { const v = a[k] ?? b[k]; if (v !== undefined) y[k] = v; }   // 나중에 붙인 그림과 종류는 기록이 더 새로운 쪽에도 채운다
   return total(y);
 }
 const d2 = x => x && typeof x === 'object' ? x : {};
-const needImgs = () => new Set(alive().map(c => c.img).filter(Boolean));
+const figIds = c => [...(Array.isArray(c.fig) ? c.fig : []), ...(Array.isArray(c.figx) ? c.figx : [])];
+const needImgs = () => new Set(alive().flatMap(c => [c.img, ...figIds(c)]).filter(Boolean));
 const allDirty = () => { if (Object.keys(cmps).length) dirty.add('cmp'); Object.values(imgs).forEach(x => x.up || dirty.add('zimg' + x.id)); Object.values(cards).forEach(c => dirty.add(c.k)); dirty.add('decks'); Object.keys(log).forEach(d => dirty.add('log' + d.slice(0, 4))); };
 function merge(d) {                   // 다른 기기·백업·파일의 기록 합치기 → 바뀐 개수
   let n = 0; const back = new Set();
@@ -138,8 +140,8 @@ function attach(c) {                   // 계정 저장소에 붙기: 받아서 
 let fetching = false;
 async function fetchPics(c) {
   if (!c.get || fetching) return; fetching = true; let got = 0;
-  try { for (const id of needImgs()) if (!imgs[id] && col === c) { const d = await c.get('zimg' + id); if (col !== c) break; if (d && merge(d).n && imgs[id]) { imgs[id].up = 1; got++; } } } catch {}
-  fetching = false; if (got) { flush(); if (!S && view() !== 'add' && view() !== 'pic' && !$('#dlg').open) { const y = scrollY; render(); scrollTo(0, y); } else if (S && !S.open && cards[S.cur]?.img) study(); }
+  try { for (const id of needImgs()) if (!imgs[id] && col === c) { const d = await c.get('zimg' + id); if (col !== c) break; if (d && merge(d).n && imgs[id]) { imgs[id].up = 1; if (++got % 20 === 0) flush(); } } } catch {}
+  fetching = false; if (got) { flush(); if (!S && view() !== 'add' && view() !== 'pic' && !$('#dlg').open) { const y = scrollY; render(); scrollTo(0, y); } else if (S && cards[S.cur] && (cards[S.cur].img || figIds(cards[S.cur]).length) && !$('#mx')?.textContent) { const y = scrollY; study(); scrollTo(0, y); } }
 }
 async function tidy(c) {               // 카드가 모두 지워진 지 하루 넘은 그림은 비운다
   await fetchPics(c); const need = needImgs(), old = Date.now() - DAY;
@@ -159,9 +161,19 @@ function deckOf(name) {
 }
 // 목차: 덱의 toc 순서대로, 카드에는 sec(목차 이름)를 적는다
 // 족보(기출) 문제인지 이론(강의) 문제인지: 덱에 정한 값 → 카드를 만들 때 적은 값 → 자료에서 뽑은 선택형이 절반 넘으면 족보
-const guessKind = d => { const cs = alive().filter(c => c.d === d.id); return cs.length && cs.filter(c => c.t === 'c' && c.ref).length * 2 > cs.length ? '족보' : ''; };
-const kindOf = c => decks[c.d]?.src || c.src || guessKind(decks[c.d] || {});
-const deckKind = d => { if (d.src) return d.src; const k = new Set(alive().filter(c => c.d === d.id).map(c => c.src || '')); return k.size > 1 && k.has('족보') && k.has('이론') ? '족보+이론' : k.size === 1 && [...k][0] || guessKind(d); };
+let kinds = null;                      // 덱마다 {mix: 족보와 이론이 섞였나, guess}: 한 번 그리는 동안만 기억한다
+const kindInfo = id => {
+  if (!kinds) { kinds = new Map(); queueMicrotask(() => kinds = null); for (const c of alive()) { const k = kinds.get(c.d) || { n: 0, pick: 0, s: new Set() }; k.n++; if (c.t === 'c' && c.ref) k.pick++; k.s.add(c.src || ''); kinds.set(c.d, k); } }
+  return kinds.get(id) || { n: 0, pick: 0, s: new Set() };
+};
+const mixed = d => { const k = kindInfo(d.id); return k.s.has('족보') && k.s.has('이론'); };
+const guessKind = d => { const k = kindInfo(d.id); return k.n && k.pick * 2 > k.n ? '족보' : ''; };
+const kindOf = c => { const d = decks[c.d] || {}; return mixed(d) && c.src || d.src || c.src || guessKind(d); };
+const deckKind = d => { if (mixed(d)) return '족보+이론'; if (d.src) return d.src; const k = kindInfo(d.id).s; return k.size === 1 && [...k][0] || guessKind(d); };
+// 나눠 풀기: 고른 종류는 이 기기에 기억하고, 족보와 이론이 둘 다 있을 때만 쓴다
+let KIND = ''; try { KIND = ['족보', '이론'].includes(localStorage.nyangkiKind) ? localStorage.nyangkiKind : ''; } catch {}
+const bothKinds = () => { const k = new Set(alive().map(kindOf)); return k.has('족보') && k.has('이론'); };
+const part = () => KIND && bothKinds() ? KIND : '';
 const secNo = c => { const i = (decks[c.d]?.toc || []).indexOf(c.sec); return i < 0 ? 1e6 : i; };
 function setToc(d, names) { const t = [...(d.toc || [])]; for (const n of names) if (n && !t.some(x => norm(x) === norm(n))) t.push(n); if (t.length !== (d.toc || []).length) { d.toc = t; touch(d); } }
 const secOf = (d, name) => (d.toc || []).find(x => norm(x) === norm(name || '')) || '';
@@ -228,8 +240,9 @@ function plan(c, g) {
 }
 const when = p => p.st === 1 ? `${Math.round((p.due - Date.now()) / 6e4)}분` : p.iv < 30 ? `${p.iv}일` : p.iv < 365 ? `${Math.round(p.iv / 30)}달` : '1년';
 function todo(deck, sec) {
-  const all = alive().filter(c => (!deck || c.d === deck) && (sec == null || (c.sec || '') === sec)), now = Date.now(), t0 = day();
-  const introduced = alive().filter(c => c.first >= t0).length;
+  const only = part(), of = c => !only || kindOf(c) === only;
+  const all = alive().filter(c => (!deck || c.d === deck) && (sec == null || (c.sec || '') === sec) && of(c)), now = Date.now(), t0 = day();
+  const introduced = alive().filter(c => c.first >= t0 && of(c)).length;
   return {
     learn: all.filter(c => c.st === 1).sort((a, b) => a.due - b.due),
     review: all.filter(c => c.st === 2 && c.due <= now).sort((a, b) => a.due - b.due),
@@ -291,31 +304,33 @@ const on = (sel, fn, ev = 'click') => main.querySelectorAll(sel).forEach(e => e.
 /* ───────── 오늘 ───────── */
 const openToc = new Set(); let sorting = '';
 function home() {
-  const t = todo(), n = t.learn.length + t.review.length + t.fresh.length, wrong = t.all.filter(isWrong).length, ds = deckList();
+  const t = todo(), n = t.learn.length + t.review.length + t.fresh.length, wrong = t.all.filter(isWrong).length, ds = deckList(), only = part(), lab = only ? only + ' ' : '', every = alive();
   main.innerHTML = `
   <section class="band"><div class="hero"><div>
     ${!t.all.length ? `<h1>공부할 자료를 넣어 주세요</h1><p>강의록은 한 명제씩 묻는 카드로, 족보는 보기마다 해설이 붙은 선택형 카드로 만들어 드려요.</p>
       <div class="row"><a class="btn main big" href="#add">자료 넣기</a><button id="demo">예시 카드로 해보기</button></div>`
-    : n ? `<h1>오늘 볼 카드 ${n}장</h1><p>새 카드 ${t.fresh.length}장, 복습 ${t.review.length + t.learn.length}장이에요.${wrong ? ` 오답노트에는 ${wrong}장이 있어요.` : ''}</p>
+    : n ? `<h1>오늘 볼 ${lab}카드 ${n}장</h1><p>새 카드 ${t.fresh.length}장, 복습 ${t.review.length + t.learn.length}장이에요.${wrong ? ` 오답노트에는 ${wrong}장이 있어요.` : ''}</p>
       <div class="row"><button class="main big" id="start">시작하기</button>${wrong ? '<button id="wrong">틀린 것만 풀기</button>' : ''}</div>`
-    : `<h1>오늘 카드는 다 봤어요</h1><p>${wrong ? `오답노트에 ${wrong}장이 남아 있어요.` : '틀린 카드도 없어요.'}</p>
+    : `<h1>오늘 ${lab}카드는 다 봤어요</h1><p>${wrong ? `오답노트에 ${wrong}장이 남아 있어요.` : '틀린 카드도 없어요.'}</p>
       <div class="row">${wrong ? '<button class="main big" id="wrong">틀린 것만 풀기</button>' : ''}<a class="btn${wrong ? '' : ' main big'}" href="#add">자료 더 넣기</a></div>`}
+    ${bothKinds() ? `<div class="seg" role="group" aria-label="공부할 문제 종류">${[['', '전체'], ['족보', '족보'], ['이론', '이론']].map(([v, l]) => `<button data-kind="${v}" aria-pressed="${only === v}">${l}<small>${v ? every.filter(c => kindOf(c) === v).length : every.length}장</small></button>`).join('')}</div>` : ''}
   </div><img src="cat.webp" alt="안경을 쓰고 분홍 책을 읽는 흰 고양이" width="566" height="550"></div></section>
   ${IS_PWA && !standalone() ? `<section class="band cream slim"><a class="getapp" href="#install"><img src="icon-192.png" alt="" width="64" height="64"><span><b>냥키를 앱으로 설치하기</b><span class="small">홈 화면에서 바로 열고, 인터넷이 없어도 풀 수 있어요</span></span></a></section>` : ''}
-  ${ds.length ? `<section class="band pink"><h2>덱</h2><ul class="decks">${ds.map(d => { const q = todo(d.id); return `<li>
-    <div><h3>${esc(d.name)}</h3><span class="small">${(k => k && k + ' 문제 · ')(deckKind(d))}모두 ${q.all.length}장</span> <button class="plain" data-de="${d.id}" aria-label="${esc(d.name)} 덱 편집">편집</button></div>
+  ${ds.length ? `<section class="band pink"><h2>덱</h2><ul class="decks">${ds.map(d => { const q = todo(d.id); return only && !q.all.length ? '' : `<li>
+    <div><h3>${esc(d.name)}</h3><span class="small">${(k => k && k + ' 문제 · ')(only || deckKind(d))}모두 ${q.all.length}장${only ? '' : (a => a ? ` (족보 ${a}, 이론 ${q.all.length - a})` : '')(mixed(d) && q.all.filter(c => kindOf(c) !== '이론').length)}</span> <button class="plain" data-de="${d.id}" aria-label="${esc(d.name)} 덱 편집">편집</button></div>
     <div class="counts"><div><span class="num">${q.fresh.length}</span>새 카드</div><div><span class="num">${q.review.length + q.learn.length}</span>복습</div><div><span class="num">${q.all.filter(isWrong).length}</span>오답</div></div>
     <div class="row"><button data-go="${d.id}" ${q.fresh.length + q.review.length + q.learn.length ? '' : 'disabled'}>공부</button><button data-all="${d.id}" ${q.all.length ? '' : 'disabled'}>전체 풀기</button></div>
-    ${(d.toc || []).length ? `<details data-toc="${d.id}" ${openToc.has(d.id) ? 'open' : ''}><summary>목차별로 풀기</summary><ul class="toc">${chapters(d.id, q.all).map(([n, cs]) => { const w = cs.filter(isWrong).length, s = cs.filter(c => c.first).length; return `<li><div><b>${esc(n || '목차 없음')}</b><span class="small"><b>모두 ${cs.length}장</b> · 본 카드 ${s}장${w ? `, 오답 ${w}장` : ''}</span></div><div class="row"><button data-sg="${d.id}" data-s="${esc(n)}">공부</button><button data-sa="${d.id}" data-s="${esc(n)}">전체 풀기</button></div></li>`; }).join('')}</ul></details>` : ''}
+    ${(d.toc || []).length && q.all.length ? `<details data-toc="${d.id}" ${openToc.has(d.id) ? 'open' : ''}><summary>목차별로 풀기</summary><ul class="toc">${chapters(d.id, q.all).map(([n, cs]) => { const w = cs.filter(isWrong).length, s = cs.filter(c => c.first).length; return `<li><div><b>${esc(n || '목차 없음')}</b><span class="small"><b>모두 ${cs.length}장</b> · 본 카드 ${s}장${w ? `, 오답 ${w}장` : ''}</span></div><div class="row"><button data-sg="${d.id}" data-s="${esc(n)}">공부</button><button data-sa="${d.id}" data-s="${esc(n)}">전체 풀기</button></div></li>`; }).join('')}</ul></details>` : ''}
     ${aiState === 'on' && q.all.some(c => !c.sec) ? `<div class="wide"><button data-org="${d.id}" ${sorting ? 'disabled' : ''}>${sorting === d.id ? '목차로 나누는 중' : '목차별로 정리하기'}</button></div>` : ''}</li>`; }).join('')}</ul></section>` : ''}
   <section class="band cream"><h2>오프라인과 백업</h2><div class="grid2">
     ${INCLAUDE ? `<div><h3>인터넷 없이 쓰기</h3><p>지금 카드가 모두 담긴 파일 하나를 받아요. 컴퓨터의 Chrome이나 Edge에서 열면 인터넷 없이도 풀 수 있어요. 휴대폰에서는 파일이 제대로 열리지 않을 수 있으니 이 화면을 그대로 쓰세요.</p><button id="off">오프라인 파일 받기</button></div>`
       : IS_PWA ? `<div><h3>${user ? '자동 저장' : '이 기기에 저장 중'}</h3><p>${user ? '오프라인에서 푼 기록은 인터넷에 연결되면 자동으로 계정에 올라가요.' : CLOUD ? '로그인하면 기록이 계정에 자동으로 저장되고 다른 기기에서도 이어져요.' : '카드와 기록은 이 기기 안에만 저장돼요. 가끔 백업을 받아 두세요.'}</p>${CLOUD ? `<button data-acct>${user ? '계정 보기' : '로그인'}</button>` : ''}</div>`
       : `<div><h3>온라인 기록과 합치기</h3><p>푼 기록은 이 브라우저에 저장돼 있어요. 인터넷이 될 때 온라인 냥키로 보내세요.</p>${IS_FILE ? sendBox() : ''}</div>`}
     <div><h3>백업하고 합치기</h3><p>${INCLAUDE ? '오프라인 파일에서 복사한 기록은 이 화면 아무 데나 붙여넣으면 합쳐져요. 휴대폰에서는 아래 칸에 붙여넣으세요.' : '다른 기기로 옮길 때는 백업 파일을 써도 돼요.'}</p>${INCLAUDE ? '<input type="text" id="rx" aria-label="오프라인 기록 붙여넣기" placeholder="오프라인 기록 붙여넣기" style="margin-bottom:10px">' : ''}<div class="row"><button id="bak">백업 받기</button><button id="res">불러오기</button><input type="file" id="resf" accept=".json,application/json" hidden></div></div>
-    <div><h3>안키로 내보내기</h3><p>안키의 파일 가져오기에서 열 수 있는 텍스트 파일이에요.${t.all.some(c => c.img) ? ' 그림 카드는 빠져요.' : ''}</p><button id="anki" ${t.all.length ? '' : 'disabled'}>안키 파일 받기</button></div>
+    <div><h3>안키로 내보내기</h3><p>안키의 파일 가져오기에서 열 수 있는 텍스트 파일이에요.${every.some(c => c.img) ? ' 그림 가리기 카드는 빠져요.' : ''}${every.some(c => figIds(c).length) ? ' 문제에 붙은 그림은 옮겨지지 않아요.' : ''}</p><button id="anki" ${every.length ? '' : 'disabled'}>안키 파일 받기</button></div>
     <div><label><span>하루에 새로 볼 카드 수</span><input type="number" id="newmax" min="0" max="999" value="${esc(prefs.newMax)}" style="max-width:140px"></label>${INCLAUDE || user ? `<p class="small" id="sync" style="margin-top:10px">${esc(syncState)}</p>` : ''}</div>
   </div></section>`;
+  on('[data-kind]', e => { KIND = e.dataset.kind; try { localStorage.nyangkiKind = KIND; } catch {} const y = scrollY; render(); scrollTo(0, y); $(`[data-kind="${KIND}"]`)?.focus({ preventScroll: true }); });
   on('#start', () => begin({})); on('#wrong', () => cram(t.all.filter(isWrong))); on('#demo', demo);
   on('[data-go]', e => begin({ deck: e.dataset.go })); on('[data-de]', e => openDeck(e.dataset.de));
   on('[data-sg]', e => begin({ deck: e.dataset.sg, sec: e.dataset.s })); on('[data-sa]', e => cram(todo(e.dataset.sa, e.dataset.s).all)); on('[data-org]', e => organize(decks[e.dataset.org]));
@@ -331,7 +346,7 @@ function home() {
   on('#anki', () => {
     const h = s => rich(s).replace(/\t/g, ' ').replace(/\r?\n/g, '<br>');
     const line = c => c.t === 'b' ? [h(c.q), `<b>${h(c.a)}</b><br><br>${h(c.x)}`] : [h(c.q) + '<br><br>' + c.opts.map((o, i) => circ(i) + ' ' + h(o)).join('<br>'), `<b>정답 ${c.ans.map(circ).join(', ')}</b><br><br>${h(c.x)}<br><br>${c.ox.map((o, i) => o && circ(i) + ' ' + h(o)).filter(Boolean).join('<br>')}<br><br>${h(c.key)}`];
-    save(`냥키-안키용-${stamp()}.txt`, '#separator:tab\n#html:true\n#deck column:3\n' + t.all.filter(c => !c.img).map(c => [...line(c), decks[c.d].name.replace(/\s+/g, ' ')].join('\t')).join('\n'));
+    save(`냥키-안키용-${stamp()}.txt`, '#separator:tab\n#html:true\n#deck column:3\n' + every.filter(c => !c.img).map(c => [...line(c), decks[c.d].name.replace(/\s+/g, ' ')].join('\t')).join('\n'));
   });
   on('#off', async e => {
     e.disabled = true;
@@ -602,6 +617,12 @@ function pic(c, open) {
   if (!m) return `<p class="warn">${INCLAUDE ? '그림 카드는 냥키 앱에서 보여요.' : '그림을 받는 중이에요. 인터넷에 연결돼 있는지 확인해 주세요.'}</p>`;
   return `<div class="pic" style="aspect-ratio:${+m.w}/${+m.h};max-width:min(100%,calc(62vh*${(m.w / m.h).toFixed(4)}))"><img src="${esc(m.d)}" alt="${open ? esc(c.a) + ' 위치를 표시한 그림' : '이름을 가린 그림'}">${open || !c.hideAll ? '' : mates(c).filter(x => x.id !== c.id).map(x => `<i style="${pct(x.box)}"></i>`).join('')}<i class="${open ? 'seen' : 'aim'}" style="${pct(c.box)}">${open ? '' : '?'}</i></div>`;
 }
+const figs = l => !Array.isArray(l) || !l.length ? '' : `<div class="figs">${l.map(id => { const m = imgs[id]; return m ? `<button class="fig" data-fig="${esc(id)}" aria-label="원본 그림 크게 보기"><img src="${esc(m.d)}" width="${+m.w}" height="${+m.h}" alt="자료의 원본 그림"></button>` : `<p class="warn">${INCLAUDE ? '이 그림은 냥키 앱에서 보여요.' : '그림을 받는 중이에요. 인터넷에 연결돼 있는지 확인해 주세요.'}</p>`; }).join('')}</div>`;
+document.addEventListener('click', e => {   // 그림을 누르면 크게
+  const b = e.target.closest?.('[data-fig]'), m = b && imgs[b.dataset.fig]; if (!m || $('#dlg').open) return;
+  const D = $('#dlg'); D.className = 'zoom'; D.innerHTML = `<div class="zo"><img src="${esc(m.d)}" alt="자료의 원본 그림" style="width:${Math.max(100, Math.min(260, m.w / 4))}%"></div><button class="main">닫기</button>`;
+  $('button', D).onclick = () => D.close(); D.addEventListener('close', () => { D.className = ''; D.innerHTML = ''; b.isConnected && b.focus({ preventScroll: true }); }, { once: true }); D.showModal();
+});
 const blank = () => ({ id: '', d: '', w: 1, h: 1, boxes: [], sel: -1, title: '', sec: '', hideAll: true, busy: '', pdf: null, page: 1 });
 let P = blank();
 async function shrink(src) {           // 긴 변 1500px, 약 300KB 아래로 줄인다
@@ -680,7 +701,7 @@ function picture() {
 /* ───────── 카드 목록 ───────── */
 const ansText = c => c.t === 'b' ? c.a : c.ans.map(i => circ(i) + ' ' + c.opts[i]).join('\n');
 const item = c => `<li><div class="row between"><span class="tag${c.t === 'c' ? ' p' : ''}">${(k => k && k + ' · ')(kindOf(c))}${c.t === 'c' ? '선택형' : c.img ? '그림' : '명제'}${esc([c.sec, c.topic].filter(Boolean).map(x => ' · ' + x).join(''))}</span><span><button class="plain" data-ed="${c.id}">고치기</button><button class="plain" data-del="${c.id}">지우기</button></span></div>
-  <h3 class="txt">${rich(c.q)}</h3>${pic(c, true)}<div class="ans txt">${rich(ansText(c))}</div>${c.guess || c.warn ? `<div class="warn">${c.guess ? '자료에 정답이 없어 AI가 고른 답이에요. ' : ''}${esc(c.warn)}</div>` : ''}${c.x ? `<div class="txt">${rich(c.x)}</div>` : ''}</li>`;
+  <h3 class="txt">${rich(c.q)}</h3>${pic(c, true)}${figs(c.fig)}<div class="ans txt">${rich(ansText(c))}</div>${c.guess || c.warn ? `<div class="warn">${c.guess ? '자료에 정답이 없어 AI가 고른 답이에요. ' : ''}${esc(c.warn)}</div>` : ''}${c.x ? `<div class="txt">${rich(c.x)}</div>` : ''}${figs(c.figx)}</li>`;
 function bindItems(root = main) {
   root.querySelectorAll('[data-ed]').forEach(b => b.onclick = () => edit(cards[b.dataset.ed]));
   root.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { remove([cards[b.dataset.del]]); });
@@ -728,7 +749,7 @@ function deckEdit() {
   for (const id of E.pick) if (!cards[id] || cards[id].del || cards[id].d !== d.id) E.pick.delete(id);
   if (E.sec && E.sec !== '-' && !toc.includes(E.sec)) E.sec = '';
   main.innerHTML = `<section class="band pink"><h1>덱 편집</h1><div class="stack"><label style="display:block"><span>덱 이름</span><input type="text" id="dn" value="${esc(d.name)}" maxlength="80"></label>
-    <label style="display:block"><span>문제 종류</span><select id="dk"><option value="">자동으로 표시${deckKind({ ...d, src: '' }) ? ` (${deckKind({ ...d, src: '' })})` : ''}</option>${[['족보', '족보 문제 (기출)'], ['이론', '이론 문제 (강의 내용)']].map(([v, t]) => `<option value="${v}" ${d.src === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    ${mixed(d) ? `<p class="small">족보 문제 ${mine.filter(c => c.src !== '이론').length}장과 이론 문제 ${mine.filter(c => c.src === '이론').length}장이 함께 있어요. 오늘 화면에서 나눠 풀 수 있어요.</p>` : `<label style="display:block"><span>문제 종류</span><select id="dk"><option value="">자동으로 표시${deckKind({ ...d, src: '' }) ? ` (${deckKind({ ...d, src: '' })})` : ''}</option>${[['족보', '족보 문제 (기출)'], ['이론', '이론 문제 (강의 내용)']].map(([v, t]) => `<option value="${v}" ${d.src === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`}
     <div class="row">${ds.length > 1 ? `<button id="du" ${at ? '' : 'disabled'}>위로 옮기기</button><button id="dd" ${at < ds.length - 1 ? '' : 'disabled'}>아래로 옮기기</button>` : ''}<button id="da">AI로 카드 더 만들기</button><button id="dx">덱 지우기</button></div>
     ${others.length ? `<label style="display:block"><span>다른 덱과 합치기</span><select id="dm"><option value="">합칠 덱 고르기</option>${others.map(x => `<option value="${x.id}">'${esc(x.name)}' 덱으로 모두 옮기기</option>`).join('')}</select></label>` : ''}</div></section>
   <section class="band"><h2>목차</h2>${toc.length ? `<p>이름을 눌러 고치세요. 다른 목차와 같은 이름으로 바꾸면 하나로 합쳐져요.</p><ul class="tocs">${toc.map((n, i) => `<li><input type="text" data-tn="${i}" value="${esc(n)}" aria-label="${i + 1}번째 목차 이름" maxlength="80"><span class="small">${cnt(n)}장</span><span class="tb"><button data-tu="${i}" aria-label="${esc(n)} 위로" ${i ? '' : 'disabled'}>↑</button><button data-td="${i}" aria-label="${esc(n)} 아래로" ${i < toc.length - 1 ? '' : 'disabled'}>↓</button><button class="plain" data-tx="${i}" aria-label="${esc(n)} 목차 빼기">빼기</button></span></li>`).join('')}</ul>` : '<p>아직 목차가 없어요. 아래에 이름을 써서 만드세요.</p>'}
@@ -789,16 +810,16 @@ function edit(c) {
 let N = { deck: '', sec: '', t: '', hide: false };
 function notes() {
   if (N.deck && (!decks[N.deck] || decks[N.deck].del)) N.deck = '';
-  const all = alive().filter(isWrong), l = all.filter(c => (!N.deck || c.d === N.deck) && (!N.sec || c.sec === N.sec) && (!N.t || c.t === N.t));
+  const all = alive().filter(isWrong), l = all.filter(c => (!N.deck || c.d === N.deck) && (!N.sec || c.sec === N.sec) && (!N.t || c.t === N.t || (N.t.length > 1 && kindOf(c) === N.t)));
   const by = {}; for (const c of l) (by[c.sec || c.topic || '주제 없음'] ??= []).push(c);
   const sum = cs => cs.reduce((n, c) => n + c.wrong, 0), groups = Object.entries(by).sort((a, b) => sum(b[1]) - sum(a[1]));
   main.innerHTML = `<section class="band pink"><h1>${all.length ? `틀린 카드 ${all.length}장` : '틀린 카드가 없어요'}</h1>
    ${all.length ? `<p>많이 틀린 개념부터 모았어요. 확실히 알게 된 카드는 '이제 알아요'를 눌러 빼세요.</p><div class="row"><button class="main big" id="re" ${l.length ? '' : 'disabled'}>틀린 것만 다시 풀기</button><button id="hd" aria-pressed="${N.hide}">${N.hide ? '답 보이기' : '답 가리기'}</button><button id="ct">글로 복사</button><a class="btn" href="#compare">헷갈리는 것 비교</a></div>
-   <div class="grid2" style="margin-top:18px"><label><span>덱</span><select id="nd"><option value="">모든 덱</option>${deckList().map(d => `<option value="${d.id}" ${N.deck === d.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label><label><span>종류</span><select id="nt"><option value="">모두</option><option value="b" ${N.t === 'b' ? 'selected' : ''}>명제 카드</option><option value="c" ${N.t === 'c' ? 'selected' : ''}>족보 선택형</option></select></label>${secSel('ns', N.deck, N.sec)}</div>`
+   <div class="grid2" style="margin-top:18px"><label><span>덱</span><select id="nd"><option value="">모든 덱</option>${deckList().map(d => `<option value="${d.id}" ${N.deck === d.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label><label><span>종류</span><select id="nt"><option value="">모두</option><option value="b" ${N.t === 'b' ? 'selected' : ''}>명제 카드</option><option value="c" ${N.t === 'c' ? 'selected' : ''}>선택형 카드</option><option value="족보" ${N.t === '족보' ? 'selected' : ''}>족보 문제</option><option value="이론" ${N.t === '이론' ? 'selected' : ''}>이론 문제</option></select></label>${secSel('ns', N.deck, N.sec)}</div>`
    : `<p>'다시'를 누르거나 선택형 문제를 틀리면 여기에 자동으로 모여요.</p><a class="btn" href="#compare">헷갈리는 것 비교</a><img src="cat.webp" alt="" style="display:block;width:min(70%,320px);margin:10px auto">`}</section>
   <section class="band cream">${groups.map(([t, cs]) => `<h2 style="margin-top:20px">${esc(t)} <span class="small">${sum(cs)}번 틀림</span></h2><ul class="list" style="margin-bottom:28px">${cs.sort((a, b) => b.wrong - a.wrong).map(c => `<li>
     <div class="row between"><span class="tag${c.t === 'c' ? ' p' : ''}">${esc(c.sec && c.topic || decks[c.d].name)}</span><span class="small">${c.wrong}번 틀림${c.streak ? `, 그 뒤 ${c.streak}번 맞힘` : ''}</span></div><h3 class="txt">${rich(c.q)}</h3>
-    ${pic(c, !N.hide)}${N.hide ? `${c.t === 'c' ? `<ul class="opts" style="margin:8px 0 12px">${c.opts.map((o, i) => `<li><div class="opt btn" style="cursor:default"><b>${circ(i)}</b><span>${rich(o)}</span></div></li>`).join('')}</ul>` : ''}<details><summary>답 보기</summary>${answer(c)}</details>` : answer(c)}
+    ${pic(c, !N.hide)}${figs(c.fig)}${N.hide ? `${c.t === 'c' ? `<ul class="opts" style="margin:8px 0 12px">${c.opts.map((o, i) => `<li><div class="opt btn" style="cursor:default"><b>${circ(i)}</b><span>${rich(o)}</span></div></li>`).join('')}</ul>` : ''}<details><summary>답 보기</summary>${answer(c)}</details>` : answer(c)}
     <div class="row" style="margin-top:10px"><button data-ok="${c.id}">이제 알아요</button><button class="plain" data-ed="${c.id}">고치기</button></div></li>`).join('')}</ul>`).join('') || (all.length ? '<p>이 조건에 맞는 카드가 없어요.</p>' : '')}</section>`;
   bindItems();
   on('#re', () => cram(l)); on('#hd', () => { N.hide = !N.hide; render(); }); on('#nd', e => { N.deck = e.value; N.sec = ''; render(); }, 'change'); on('#ns', e => { N.sec = e.value; render(); }, 'change'); on('#nt', e => { N.t = e.value; render(); }, 'change');
@@ -806,7 +827,7 @@ function notes() {
   on('#ct', () => copy(groups.map(([t, cs]) => `■ ${t}\n` + cs.map(c => `Q. ${c.q}\n${c.t === 'c' ? c.opts.map((o, i) => circ(i) + ' ' + o).join('\n') + '\n' : ''}A. ${ansText(c)}\n${[c.x, c.key].filter(Boolean).join('\n')}`).join('\n\n')).join('\n\n\n'), '오답노트를 복사했어요'));
 }
 const answer = c => (c.t === 'b' ? `<div class="ans txt">${rich(c.a)}</div>` : `<ul class="opts" style="margin:8px 0 14px">${c.opts.map((o, i) => `<li><div class="opt btn ${c.ans.includes(i) ? 'ok' : c.pick?.includes(i) ? 'no' : ''}" style="cursor:default"><b>${circ(i)}</b><span>${rich(o)}${c.pick?.includes(i) ? ' <b>(내가 고른 답)</b>' : ''}</span></div>${c.ox[i] ? `<div class="ox">${rich(c.ox[i])}</div>` : ''}</li>`).join('')}</ul>`)
-  + (c.x ? `<div class="txt" style="margin-top:6px">${rich(c.x)}</div>` : '') + (c.key ? `<div class="back" style="margin-top:12px;padding-top:4px"><h3>외울 핵심</h3><div class="txt">${rich(c.key)}</div></div>` : '') + (c.more ? `<div class="txt" style="margin-top:12px">${rich(c.more)}</div>` : '');
+  + (c.x ? `<div class="txt" style="margin-top:6px">${rich(c.x)}</div>` : '') + figs(c.figx) + (c.key ? `<div class="back" style="margin-top:12px;padding-top:4px"><h3>외울 핵심</h3><div class="txt">${rich(c.key)}</div></div>` : '') + (c.more ? `<div class="txt" style="margin-top:12px">${rich(c.more)}</div>` : '');
 
 /* ───────── 헷갈리는 것 비교 ───────── */
 function toCmp(o) {
@@ -908,10 +929,10 @@ function study() {
   main.innerHTML = `<div class="study"><div class="row between"><button class="plain" id="quit">그만하기</button><span class="small">${S.q ? `남은 카드 ${S.q.length}장` : `남은 카드 ${S.left ?? ''}장`}</span><button class="plain" id="un" ${S.undo.length ? '' : 'disabled'}>되돌리기</button></div>
   <div class="peek"><img src="cat.webp" alt=""></div>
   <div class="book"><div class="page"><div class="row between"><span class="tag">${esc([kindOf(c) && kindOf(c) + ' 문제', ...(c.sec || c.topic ? [c.sec, c.topic] : [decks[c.d].name])].filter(Boolean).join(' · '))}</span><button class="plain" id="ed" style="min-height:32px;padding-block:2px">고치기</button></div>
-   <p class="q">${rich(c.q)}</p>${pic(c, o)}
+   <p class="q">${rich(c.q)}</p>${pic(c, o)}${figs(c.fig)}
    ${c.t === 'c' ? `${multi ? `<p class="small" style="margin:8px 0 0">정답이 ${c.ans.length}개예요.</p>` : ''}${o ? `<p class="verdict ${S.hit ? 'ok' : 'no'}" role="status">${S.hit ? '맞았어요' : `틀렸어요. 정답은 ${c.ans.map(circ).join(', ')}`}</p>` : ''}<ul class="opts">${c.opts.map((t, i) => `<li><button class="opt ${o ? c.ans.includes(i) ? 'ok' : S.pick.has(i) ? 'no' : '' : ''}" data-o="${i}" ${o ? 'disabled' : ''} ${multi ? `aria-pressed="${S.pick.has(i)}"` : ''}><b>${circ(i)}</b><span>${rich(t)}</span></button>${o && c.ox[i] ? `<div class="ox">${rich(c.ox[i])}</div>` : ''}</li>`).join('')}</ul>` : ''}
    ${o ? `<div class="back">${c.t === 'b' ? `<div class="big-a txt">${rich(c.a)}</div>` : ''}${c.guess ? '<div class="warn">자료에 정답이 없어 AI가 고른 답이에요. 교과서로 확인하세요.</div>' : ''}${c.warn ? `<div class="warn">${esc(c.warn)}</div>` : ''}
-     ${c.x ? `<h3>해설</h3><div class="txt">${rich(c.x)}</div>` : ''}${c.key ? `<h3>외울 핵심</h3><div class="txt">${rich(c.key)}</div>` : ''}${c.more ? `<h3>더 자세한 해설</h3><div class="txt">${rich(c.more)}</div>` : ''}
+     ${c.x ? `<h3>해설</h3><div class="txt">${rich(c.x)}</div>` : ''}${c.figx?.length ? `<h3>자료 그림</h3>${figs(c.figx)}` : ''}${c.key ? `<h3>외울 핵심</h3><div class="txt">${rich(c.key)}</div>` : ''}${c.more ? `<h3>더 자세한 해설</h3><div class="txt">${rich(c.more)}</div>` : ''}
      <div id="mx" class="txt"></div>${aiState === 'on' && !c.more ? '<button id="mb" style="margin-top:14px">더 자세한 해설</button>' : ''}${c.ref ? `<p class="small" style="margin:14px 0 0">자료 ${esc(c.ref)}</p>` : ''}</div>` : ''}
   </div></div>
   ${o ? S.graded ? '<div class="grades one"><button class="main" id="nx">다음</button></div>'
