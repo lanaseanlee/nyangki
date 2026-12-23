@@ -149,3 +149,11 @@ tbody th,tbody td{padding:10px 12px;vertical-align:top;text-align:start;border-t
 
 .made em{position:absolute;left:-11px;top:-13px;min-width:24px;height:24px;padding:0 5px;border-radius:12px;background:var(--ink);color:var(--cream);font:400 14px/24px Jua,sans-serif;text-align:center}.pic.edit{overflow:visible}.pic.edit img{border-radius:11px}
 @media(max-width:700px){.cmp{padding:14px}thead td{width:70px}tbody th,tbody td,thead th{padding:9px 7px}table{font-size:15px}}
+
+/* 덱 편집 */
+.tocs,.rows{list-style:none;padding:0;margin:14px 0}.tocs li{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px 12px;align-items:center;padding:8px 0;border-top:2px solid #8fc4da}.tocs .small{color:var(--ink);min-width:42px;text-align:end}.tb{display:flex;gap:6px;align-items:center}.tb button{min-height:44px;min-width:44px;padding:4px 10px}
+.rows li{display:flex;gap:10px;align-items:center;justify-content:space-between;border-top:2px solid #dcc6b8}.rows label{display:flex;gap:12px;align-items:flex-start;flex:1;min-width:0;padding:12px 0;cursor:pointer}.rows label>span{min-width:0;margin:0}.rows b{display:block;font-weight:600;line-height:1.5;overflow-wrap:anywhere}.rows input{width:24px;height:24px;flex:none;margin:1px 0 0;accent-color:#a9484f}
+.picked{position:sticky;bottom:0;z-index:4;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:center;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:var(--pink);border-top:4px solid var(--line)}.picked[hidden]{display:none}.picked select{width:auto;max-width:44vw}
+@media(max-width:700px){.tocs li{grid-template-columns:minmax(0,1fr) auto}.tocs input{grid-column:1/-1}.tocs .small{text-align:start}}
+
+.ais{border:0;padding:0;margin:0}.ais .grid2{grid-template-columns:repeat(3,minmax(0,1fr))}@media(max-width:700px){.ais .grid2{grid-template-columns:minmax(0,1fr);gap:10px}}

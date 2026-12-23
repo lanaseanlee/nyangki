@@ -10,7 +10,9 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
     "esbuild": "^0.28.2",
-    "firebase": "^13.5.1"
+    "firebase": "^13.5.1",
+    "openai": "^7.82.1"
   }
 }
