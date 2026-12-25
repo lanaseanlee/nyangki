@@ -41,6 +41,7 @@ label>span,.lab{display:block;font-weight:700;margin-bottom:5px}
 .decks{list-style:none;padding:0;margin:0 auto}
 .decks li{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px 28px;align-items:center;padding:16px 0;border-top:3px solid var(--line)}
 .decks li:last-child{border-bottom:3px solid var(--line)}
+.decks .decks{margin:4px 0 0 0;padding-left:18px}.decks .decks li:first-child{border-top-style:dashed}.decks .decks li:last-child{border-bottom-style:dashed}.fname{display:block;padding:14px 0 6px 18px;max-width:420px}.fold>div h3{font-size:23px}
 .decks li>details,.wide{grid-column:1/-1}.decks details{border:0;padding:0}
 .toc{list-style:none;margin:6px 0 0;padding:0}.decks .toc li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 16px;padding:10px 0;border-block:0;border-top:2px dashed #c98f8f}.toc li>div:first-child{flex:1 1 220px}.toc span{display:block}.toc button{font-size:15px;min-height:44px;padding:6px 14px;border-width:2px}
 .counts{display:flex;gap:20px;text-align:center}.counts div{font-size:14px;line-height:1.2}

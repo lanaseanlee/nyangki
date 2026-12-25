@@ -175,6 +175,13 @@ async function tidy(c) {               // 카드가 모두 지워진 지 하루 
 /* ───────── 카드 ───────── */
 const alive = () => Object.values(cards).filter(c => !c.del && decks[c.d] && !decks[c.d].del);
 const deckList = () => Object.values(decks).filter(d => !d.del).sort((a, b) => (a.o ?? a.c ?? 0) - (b.o ?? b.c ?? 0));
+// 폴더: 덱에 f가 있으면 그 이름('' = 폴더 밖), 없으면 "과목 2권"처럼 권 번호를 뺀 이름이 같은 덱끼리 묶는다
+const volOf = d => (String(d.name).match(/^(.*\S)[\s_]*제?\s*\d+\s*권/) || [])[1] || '';
+const folderOf = d => typeof d.f === 'string' ? d.f : (v => v && deckList().filter(x => typeof x.f === 'string' ? x.f === v : volOf(x) === v).length > 1 ? v : '')(volOf(d));
+const folders = () => { const m = new Map(); for (const d of deckList()) { const f = folderOf(d); if (f) m.has(f) ? m.get(f).push(d) : m.set(f, [d]); } return m; };
+const inBox = k => { if (!k || !k.startsWith('f:')) return c => !k || c.d === k; const ids = new Set((folders().get(k.slice(2)) || []).map(d => d.id)); return c => ids.has(c.d); };
+const deckOpts = (sel, ds = deckList()) => { const one = d => `<option value="${d.id}" ${sel === d.id ? 'selected' : ''}>${esc(d.name)}</option>`, seen = new Set();
+  return ds.map(d => { const f = folderOf(d); if (!f) return one(d); if (seen.has(f)) return ''; seen.add(f); return `<optgroup label="${esc(f)}">${ds.filter(x => folderOf(x) === f).map(one).join('')}</optgroup>`; }).join(''); };
 const isWrong = c => c.wrong > 0 && c.lastWrong > (c.cleared || 0);
 const norm = s => String(s).replace(/[\s.,?!·()[\]'"“”]/g, '').toLowerCase();
 function deckOf(name) {
@@ -265,7 +272,7 @@ function plan(c, g) {
 const when = p => p.st === 1 ? `${Math.round((p.due - Date.now()) / 6e4)}분` : p.iv < 30 ? `${p.iv}일` : p.iv < 365 ? `${Math.round(p.iv / 30)}달` : '1년';
 function todo(deck, sec) {
   const only = part(), of = c => !only || kindOf(c) === only;
-  const all = alive().filter(c => (!deck || c.d === deck) && (sec == null || (c.sec || '') === sec) && of(c)), now = Date.now(), t0 = day();
+  const all = alive().filter(inBox(deck)).filter(c => (sec == null || (c.sec || '') === sec) && of(c)), now = Date.now(), t0 = day();
   const introduced = alive().filter(c => c.first >= t0 && of(c)).length;
   return {
     learn: all.filter(c => c.st === 1).sort((a, b) => a.due - b.due),
@@ -416,8 +423,22 @@ const on = (sel, fn, ev = 'click') => main.querySelectorAll(sel).forEach(e => e.
 
 /* ───────── 오늘 ───────── */
 const openToc = new Set(); let sorting = '';
+const boxes = (ds, row, folder) => { const seen = new Set(), m = folders(); return ds.map(d => { const f = folderOf(d); if (!f) return row(d); if (seen.has(f)) return ''; seen.add(f); return folder(f, m.get(f)); }).join(''); };
+const setFolder = (l, f, msg) => { alter(msg, [], l, () => l.forEach(d => d.f = f)); };
 function home() {
   const t = todo(), n = t.learn.length + t.review.length + t.fresh.length, wrong = t.all.filter(isWrong).length, ds = deckList(), only = part(), lab = only ? only + ' ' : '', every = alive();
+  const row = d => { const q = todo(d.id); return only && !q.all.length ? '' : `<li>
+    <div><h3>${esc(d.name)}</h3><span class="small">${(k => k && k + ' 문제 · ')(only || deckKind(d))}모두 ${q.all.length}장${only ? '' : (a => a ? ` (족보 ${a}, 이론 ${q.all.length - a})` : '')(mixed(d) && q.all.filter(c => kindOf(c) !== '이론').length)}</span> <button class="plain" data-de="${d.id}" aria-label="${esc(d.name)} 덱 편집">편집</button></div>
+    <div class="counts"><div><span class="num">${q.fresh.length}</span>새 카드</div><div><span class="num">${q.review.length + q.learn.length}</span>복습</div><div><span class="num">${q.all.filter(isWrong).length}</span>오답</div></div>
+    <div class="row"><button data-go="${d.id}" ${q.fresh.length + q.review.length + q.learn.length ? '' : 'disabled'}>공부</button><button data-all="${d.id}" ${q.all.length ? '' : 'disabled'}>전체 풀기</button></div>
+    ${(d.toc || []).length && q.all.length ? `<details data-toc="${d.id}" ${openToc.has(d.id) ? 'open' : ''}><summary>목차별로 풀기</summary><ul class="toc">${chapters(d.id, q.all).map(([n, cs]) => { const w = cs.filter(isWrong).length, s = cs.filter(c => c.first).length; return `<li><div><b>${esc(n || '목차 없음')}</b><span class="small"><b>모두 ${cs.length}장</b> · 본 카드 ${s}장${w ? `, 오답 ${w}장` : ''}</span></div><div class="row"><button data-sg="${d.id}" data-s="${esc(n)}">공부</button><button data-sa="${d.id}" data-s="${esc(n)}">전체 풀기</button></div></li>`; }).join('')}</ul></details>` : ''}
+    ${aiState === 'on' && q.all.some(c => !c.sec) ? `<div class="wide"><button data-org="${d.id}" ${sorting ? 'disabled' : ''}>${sorting === d.id ? '목차로 나누는 중' : '목차별로 정리하기'}</button></div>` : ''}</li>`; };
+  const folder = (f, l) => { const k = 'f:' + f, q = todo(k), w = q.all.filter(isWrong).length, wait = q.fresh.length + q.review.length + q.learn.length; return only && !q.all.length ? '' : `<li class="fold">
+    <div><h3>${esc(f)}</h3><span class="small">덱 ${l.length}개 · ${only ? only + ' 문제 · ' : ''}모두 ${q.all.length}장</span></div>
+    <div class="counts"><div><span class="num">${q.fresh.length}</span>새 카드</div><div><span class="num">${q.review.length + q.learn.length}</span>복습</div><div><span class="num">${w}</span>오답</div></div>
+    <div class="row"><button data-go="${esc(k)}" ${wait ? '' : 'disabled'}>공부</button><button data-all="${esc(k)}" ${q.all.length ? '' : 'disabled'}>전체 풀기</button></div>
+    <details data-toc="${esc(k)}" ${openToc.has(k) ? 'open' : ''}><summary>덱 ${l.length}개 열기</summary><ul class="decks">${l.map(row).join('')}</ul>
+      <label class="fname"><span>폴더 이름</span><input type="text" data-fn="${esc(f)}" value="${esc(f)}" maxlength="60"></label></details></li>`; };
   main.innerHTML = `
   <section class="band"><div class="hero"><div>
     ${!t.all.length ? `<h1>공부할 자료를 넣어 주세요</h1><p>강의록은 한 명제씩 묻는 카드로, 족보는 보기마다 해설이 붙은 선택형 카드로 만들어 드려요.</p>
@@ -429,12 +450,7 @@ function home() {
     ${bothKinds() ? `<div class="seg" role="group" aria-label="공부할 문제 종류">${[['', '전체'], ['족보', '족보'], ['이론', '이론']].map(([v, l]) => `<button data-kind="${v}" aria-pressed="${only === v}">${l}<small>${v ? every.filter(c => kindOf(c) === v).length : every.length}장</small></button>`).join('')}</div>` : ''}
   </div><img src="cat.webp" alt="안경을 쓰고 분홍 책을 읽는 흰 고양이" width="566" height="550"></div></section>
   ${IS_PWA && !standalone() ? `<section class="band cream slim"><a class="getapp" href="#install"><img src="icon-192.png" alt="" width="64" height="64"><span><b>냥키를 앱으로 설치하기</b><span class="small">홈 화면에서 바로 열고, 인터넷이 없어도 풀 수 있어요</span></span></a></section>` : ''}
-  ${ds.length ? `<section class="band pink"><h2>덱</h2><ul class="decks">${ds.map(d => { const q = todo(d.id); return only && !q.all.length ? '' : `<li>
-    <div><h3>${esc(d.name)}</h3><span class="small">${(k => k && k + ' 문제 · ')(only || deckKind(d))}모두 ${q.all.length}장${only ? '' : (a => a ? ` (족보 ${a}, 이론 ${q.all.length - a})` : '')(mixed(d) && q.all.filter(c => kindOf(c) !== '이론').length)}</span> <button class="plain" data-de="${d.id}" aria-label="${esc(d.name)} 덱 편집">편집</button></div>
-    <div class="counts"><div><span class="num">${q.fresh.length}</span>새 카드</div><div><span class="num">${q.review.length + q.learn.length}</span>복습</div><div><span class="num">${q.all.filter(isWrong).length}</span>오답</div></div>
-    <div class="row"><button data-go="${d.id}" ${q.fresh.length + q.review.length + q.learn.length ? '' : 'disabled'}>공부</button><button data-all="${d.id}" ${q.all.length ? '' : 'disabled'}>전체 풀기</button></div>
-    ${(d.toc || []).length && q.all.length ? `<details data-toc="${d.id}" ${openToc.has(d.id) ? 'open' : ''}><summary>목차별로 풀기</summary><ul class="toc">${chapters(d.id, q.all).map(([n, cs]) => { const w = cs.filter(isWrong).length, s = cs.filter(c => c.first).length; return `<li><div><b>${esc(n || '목차 없음')}</b><span class="small"><b>모두 ${cs.length}장</b> · 본 카드 ${s}장${w ? `, 오답 ${w}장` : ''}</span></div><div class="row"><button data-sg="${d.id}" data-s="${esc(n)}">공부</button><button data-sa="${d.id}" data-s="${esc(n)}">전체 풀기</button></div></li>`; }).join('')}</ul></details>` : ''}
-    ${aiState === 'on' && q.all.some(c => !c.sec) ? `<div class="wide"><button data-org="${d.id}" ${sorting ? 'disabled' : ''}>${sorting === d.id ? '목차로 나누는 중' : '목차별로 정리하기'}</button></div>` : ''}</li>`; }).join('')}</ul></section>` : ''}
+  ${ds.length ? `<section class="band pink"><h2>덱</h2><ul class="decks">${boxes(ds, row, folder)}</ul></section>` : ''}
   <section class="band cream"><h2>${INCLAUDE ? '기록 합치기와 백업' : '오프라인과 백업'}</h2><div class="grid2">
     ${INCLAUDE ? `<div><h3>냥키 앱과 기록 합치기</h3><p>누르면 냥키 앱이 열리면서 여기서 푼 기록이 합쳐져요. 이어지는 기기에서 앱에 로그인해 두세요.</p>${appBox()}</div>` : IS_PWA && prefs.home ? `<div><h3>클로드 냥키로 보내기</h3><p>앱에서 푼 기록을 클로드 냥키에도 합쳐요.</p>${sendBox()}</div>` : ''}
     ${INCLAUDE ? `<div><h3>인터넷 없이 쓰기</h3><p>지금 카드가 모두 담긴 파일 하나를 받아요. 컴퓨터의 Chrome이나 Edge에서 열면 인터넷 없이도 풀 수 있어요. 휴대폰에서는 파일이 제대로 열리지 않을 수 있으니 이 화면을 그대로 쓰세요.</p><button id="off">오프라인 파일 받기</button></div>`
@@ -450,6 +466,7 @@ function home() {
   on('[data-go]', e => begin({ deck: e.dataset.go })); on('[data-de]', e => openDeck(e.dataset.de));
   on('[data-sg]', e => begin({ deck: e.dataset.sg, sec: e.dataset.s })); on('[data-sa]', e => cram(todo(e.dataset.sa, e.dataset.s).all)); on('[data-org]', e => organize(decks[e.dataset.org]));
   on('[data-toc]', e => e.open ? openToc.add(e.dataset.toc) : openToc.delete(e.dataset.toc), 'toggle'); on('[data-all]', e => cram(todo(e.dataset.all).all));
+  on('[data-fn]', e => { const o = e.dataset.fn, v = e.value.trim(), l = folders().get(o) || []; if (v === o) return; if (v) openToc.add('f:' + v); setFolder(l, v, v ? '폴더 이름을 바꿨어요' : '폴더를 풀었어요'); }, 'change');
   on('#newmax', e => { prefs.newMax = Math.min(999, Math.max(0, parseInt(e.value) || 0)); prefs.u = Date.now(); dirty.add('decks'); flush(); pushSoon(); render(); }, 'change');
   on('[data-acct]', account); bindSend(); bindApp(); on('#rx', e => { const t = e.value; if (t.trim()) { e.value = ''; receive(t); } }, 'change');
   on('#lk', () => useKey(prefs.pkey));
@@ -834,7 +851,7 @@ const secSel = (id, d, v) => d && (decks[d]?.toc || []).length ? `<label><span>�
 function browse() {
   if (F.deck && (!decks[F.deck] || decks[F.deck].del)) F.deck = '';
   main.innerHTML = `<section class="band cream" style="min-height:80vh"><h1>카드</h1><div class="grid2">
-    <label><span>덱</span><select id="fd"><option value="">모든 덱</option>${deckList().map(d => `<option value="${d.id}" ${F.deck === d.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label>
+    <label><span>덱</span><select id="fd"><option value="">모든 덱</option>${deckOpts(F.deck)}</select></label>
     <label><span>종류</span><select id="ft"><option value="">모두</option><option value="b" ${F.t === 'b' ? 'selected' : ''}>명제 카드</option><option value="c" ${F.t === 'c' ? 'selected' : ''}>선택형 카드</option><option value="족보" ${F.t === '족보' ? 'selected' : ''}>족보 문제</option><option value="이론" ${F.t === '이론' ? 'selected' : ''}>이론 문제</option></select></label>${secSel('fc', F.deck, F.sec)}</div>
     <label style="display:block;margin-top:14px"><span>찾기</span><input type="search" id="fs" value="${esc(F.s)}" placeholder="질문, 답, 해설에서 찾기"></label>
     ${F.deck ? '<div class="row" style="margin-top:14px"><button id="de">덱 편집</button></div>' : ''}
@@ -866,6 +883,7 @@ function deckEdit() {
   if (E.sec && E.sec !== '-' && !toc.includes(E.sec)) E.sec = '';
   main.innerHTML = `<section class="band pink"><h1>덱 편집</h1><div class="stack"><label style="display:block"><span>덱 이름</span><input type="text" id="dn" value="${esc(d.name)}" maxlength="80"></label>
     ${mixed(d) ? `<p class="small">족보 문제 ${mine.filter(c => c.src !== '이론').length}장과 이론 문제 ${mine.filter(c => c.src === '이론').length}장이 함께 있어요. 오늘 화면에서 나눠 풀 수 있어요.</p>` : `<label style="display:block"><span>문제 종류</span><select id="dk"><option value="">자동으로 표시${deckKind({ ...d, src: '' }) ? ` (${deckKind({ ...d, src: '' })})` : ''}</option>${[['족보', '족보 문제 (기출)'], ['이론', '이론 문제 (강의 내용)']].map(([v, t]) => `<option value="${v}" ${d.src === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`}
+    <label style="display:block"><span>폴더</span><input type="text" id="df" list="dfl" value="${esc(folderOf(d))}" placeholder="비워 두면 폴더에 넣지 않아요" maxlength="60"><datalist id="dfl">${[...folders().keys()].map(f => `<option value="${esc(f)}">`).join('')}</datalist></label>
     <div class="row">${ds.length > 1 ? `<button id="du" ${at ? '' : 'disabled'}>위로 옮기기</button><button id="dd" ${at < ds.length - 1 ? '' : 'disabled'}>아래로 옮기기</button>` : ''}<button id="da">AI로 카드 더 만들기</button><button id="dx">덱 지우기</button></div>
     ${others.length ? `<label style="display:block"><span>다른 덱과 합치기</span><select id="dm"><option value="">합칠 덱 고르기</option>${others.map(x => `<option value="${x.id}">'${esc(x.name)}' 덱으로 모두 옮기기</option>`).join('')}</select></label>` : ''}</div></section>
   <section class="band"><h2>목차</h2>${toc.length ? `<p>이름을 눌러 고치세요. 다른 목차와 같은 이름으로 바꾸면 하나로 합쳐져요.</p><ul class="tocs">${toc.map((n, i) => `<li><input type="text" data-tn="${i}" value="${esc(n)}" aria-label="${i + 1}번째 목차 이름" maxlength="80"><span class="small">${cnt(n)}장</span><span class="tb"><button data-tu="${i}" aria-label="${esc(n)} 위로" ${i ? '' : 'disabled'}>↑</button><button data-td="${i}" aria-label="${esc(n)} 아래로" ${i < toc.length - 1 ? '' : 'disabled'}>↓</button><button class="plain" data-tx="${i}" aria-label="${esc(n)} 목차 빼기">빼기</button></span></li>`).join('')}</ul>` : '<p>아직 목차가 없어요. 아래에 이름을 써서 만드세요.</p>'}
@@ -891,6 +909,7 @@ function deckEdit() {
   list();
   on('#dn', e => { const v = e.value.trim(); if (!v || v === d.name) return e.value = d.name; if (others.some(x => x.name === v)) { e.value = d.name; return toast('같은 이름의 덱이 있어요. 합치려면 아래에서 고르세요'); } alter('덱 이름을 바꿨어요', [], [d], () => { if (draft.deck === d.name) { draft.deck = v; keep(); } d.name = v; }); }, 'change');
   const shift1 = k => { const l = [...ds]; [l[at], l[at + k]] = [l[at + k], l[at]]; l.forEach((x, i) => { if (x.o !== i) { x.o = i; touch(x); } }); hold(); toast(`'${d.name}' 덱이 ${at + k + 1}번째예요`); };
+  on('#df', e => { const v = e.value.trim(); if (v !== folderOf(d)) setFolder([d], v, v ? `'${v}' 폴더에 넣었어요` : '폴더에서 뺐어요'); }, 'change');
   on('#dk', e => { const v = e.value; alter('문제 종류를 바꿨어요', [], [d], () => d.src = v); }, 'change'); on('#da', () => { draft.deck = d.name; keep(); go('add'); }); on('#du', () => shift1(-1)); on('#dd', () => shift1(1));
   on('#dx', () => { if (confirm(`'${d.name}' 덱과 카드 ${mine.length}장을 지울까요?`)) { go('home'); remove(mine, d); } });
   on('#dm', e => { const to = decks[e.value]; if (!to) return; if (!confirm(`카드 ${mine.length}장을 '${to.name}' 덱으로 옮기고 '${d.name}' 덱은 없앨까요?`)) return e.value = ''; const id = to.id; alter(`'${to.name}' 덱으로 합쳤어요`, mine, [d, to], () => { setToc(to, toc); moveTo(mine, to); d.del = 1; E.id = id; E.sec = ''; E.pick.clear(); }); }, 'change');
@@ -908,7 +927,7 @@ function edit(c) {
   g.innerHTML = `<form class="stack"><h2>${c.id ? '카드 고치기' : '카드 쓰기'}</h2>${ta('eq', '질문', c.q, 3)}
    ${c.t === 'b' ? ta('ea', '답', c.a) : `<div><span class="lab">보기 (정답에 체크)</span>${Array.from({ length: n }, (_, i) => `<div class="optrow"><input type="checkbox" id="k${i}" aria-label="${i + 1}번이 정답" ${c.ans?.includes(i) ? 'checked' : ''}><div><input type="text" id="o${i}" aria-label="${i + 1}번 보기" placeholder="${i + 1}번 보기" value="${esc(c.opts?.[i])}"><input type="text" id="x${i}" aria-label="${i + 1}번 해설" placeholder="${i + 1}번 해설" value="${esc(c.ox?.[i])}" style="margin-top:4px;border-style:dashed"></div></div>`).join('')}</div>`}
    ${ta('ex', '해설', c.x, 4)}${c.t === 'c' ? ta('ek', '외울 핵심', c.key) : ''}<label style="display:block"><span>목차</span><input type="text" id="ec" list="secs" value="${esc(c.sec)}"><datalist id="secs">${(decks[c.d]?.toc || []).map(n => `<option value="${esc(n)}">`).join('')}</datalist></label><label style="display:block"><span>소주제</span><input type="text" id="et" value="${esc(c.topic)}"></label>
-   ${c.id && deckList().length > 1 ? `<label style="display:block"><span>덱</span><select id="em0">${deckList().map(x => `<option value="${x.id}" ${x.id === c.d ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : ''}
+   ${c.id && deckList().length > 1 ? `<label style="display:block"><span>덱</span><select id="em0">${deckOpts(c.d)}</select></label>` : ''}
    <p class="warn" id="eerr" hidden></p><div class="row"><button class="main">저장</button><button type="button" id="no">취소</button>${c.img && IS_PWA ? '<button type="button" id="epic">그림에서 고치기</button>' : ''}</div></form>`;
   $('#no').onclick = () => g.close(); if ($('#epic')) $('#epic').onclick = () => { g.close(); openPic(c); };
   $('form', g).onsubmit = e => {
@@ -931,7 +950,7 @@ function notes() {
   const sum = cs => cs.reduce((n, c) => n + c.wrong, 0), groups = Object.entries(by).sort((a, b) => sum(b[1]) - sum(a[1]));
   main.innerHTML = `<section class="band pink"><h1>${all.length ? `틀린 카드 ${all.length}장` : '틀린 카드가 없어요'}</h1>
    ${all.length ? `<p>많이 틀린 개념부터 모았어요. 확실히 알게 된 카드는 '이제 알아요'를 눌러 빼세요.</p><div class="row"><button class="main big" id="re" ${l.length ? '' : 'disabled'}>틀린 것만 다시 풀기</button><button id="hd" aria-pressed="${N.hide}">${N.hide ? '답 보이기' : '답 가리기'}</button><button id="ct">글로 복사</button><a class="btn" href="#compare">헷갈리는 것 비교</a></div>
-   <div class="grid2" style="margin-top:18px"><label><span>덱</span><select id="nd"><option value="">모든 덱</option>${deckList().map(d => `<option value="${d.id}" ${N.deck === d.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label><label><span>종류</span><select id="nt"><option value="">모두</option><option value="b" ${N.t === 'b' ? 'selected' : ''}>명제 카드</option><option value="c" ${N.t === 'c' ? 'selected' : ''}>선택형 카드</option><option value="족보" ${N.t === '족보' ? 'selected' : ''}>족보 문제</option><option value="이론" ${N.t === '이론' ? 'selected' : ''}>이론 문제</option></select></label>${secSel('ns', N.deck, N.sec)}</div>`
+   <div class="grid2" style="margin-top:18px"><label><span>덱</span><select id="nd"><option value="">모든 덱</option>${deckOpts(N.deck)}</select></label><label><span>종류</span><select id="nt"><option value="">모두</option><option value="b" ${N.t === 'b' ? 'selected' : ''}>명제 카드</option><option value="c" ${N.t === 'c' ? 'selected' : ''}>선택형 카드</option><option value="족보" ${N.t === '족보' ? 'selected' : ''}>족보 문제</option><option value="이론" ${N.t === '이론' ? 'selected' : ''}>이론 문제</option></select></label>${secSel('ns', N.deck, N.sec)}</div>`
    : `<p>'다시'를 누르거나 선택형 문제를 틀리면 여기에 자동으로 모여요.</p><a class="btn" href="#compare">헷갈리는 것 비교</a><img src="cat.webp" alt="" style="display:block;width:min(70%,320px);margin:10px auto">`}</section>
   <section class="band cream">${groups.map(([t, cs]) => `<h2 style="margin-top:20px">${esc(t)} <span class="small">${sum(cs)}번 틀림</span></h2><ul class="list" style="margin-bottom:28px">${cs.sort((a, b) => b.wrong - a.wrong).map(c => `<li>
     <div class="row between"><span class="tag${c.t === 'c' ? ' p' : ''}">${esc(c.sec && c.topic || decks[c.d].name)}</span><span class="small">${c.wrong}번 틀림${c.streak ? `, 그 뒤 ${c.streak}번 맞힘` : ''}</span></div><h3 class="txt">${rich(c.q)}</h3>
@@ -976,7 +995,7 @@ function compare() {
   if (K.deck && (!decks[K.deck] || decks[K.deck].del)) K.deck = '';
   const l = cmpList(), pool = cmpPool(), can = aiState === 'on';
   main.innerHTML = `<section class="band pink"><h1>헷갈리는 것 비교</h1><p>자주 틀리는 개념끼리 짝을 지어 감별점을 표로 보여줘요.</p><div class="stack">
-   ${can ? `<div class="grid2"><label><span>어느 덱의 오답에서 찾을까요?</span><select id="kd"><option value="">모든 덱</option>${deckList().map(d => `<option value="${d.id}" ${K.deck === d.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label><label><span>또는 직접 쓰기</span><input type="text" id="kn" value="${esc(K.name)}" placeholder="예: 크론병, 궤양성 대장염"></label></div>
+   ${can ? `<div class="grid2"><label><span>어느 덱의 오답에서 찾을까요?</span><select id="kd"><option value="">모든 덱</option>${deckOpts(K.deck)}</select></label><label><span>또는 직접 쓰기</span><input type="text" id="kn" value="${esc(K.name)}" placeholder="예: 크론병, 궤양성 대장염"></label></div>
    <div class="row">${K.busy ? `<button class="main big" disabled>만드는 중${K.n ? `: ${K.n}개` : ''}</button><button id="kx">멈추기</button>` : `<button class="main big" id="kg" ${pool.length > 1 || K.name.trim() ? '' : 'disabled'}>비교표 만들기</button>`}</div>${pool.length < 2 && !K.name.trim() && !K.busy ? '<p class="small" id="kh">틀린 카드가 두 장 이상 모이면 자동으로 찾아 드려요. 지금은 직접 써 주세요.</p>' : ''}`
     : aiState === 'login' ? '<div class="row"><button class="main big" data-acct>로그인하고 만들기</button></div>' : aiState === 'paste' ? `<p>지금은 ${WHO[A.who]} 창에서 만들어 붙여넣는 방식이에요. AI는 '자료 넣기'에서 바꿀 수 있어요.</p>` : '<p>여기서는 AI가 바로 만들지 못해요. 아래 방법을 쓰세요.</p>'}
    ${K.err ? `<p class="warn" role="status">${esc(K.err)}</p>` : ''}
@@ -1099,7 +1118,7 @@ function stats() {
     <div class="cal" role="group" aria-label="${y}년 ${m}월 공부 시간">${[...'일월화수목금토'].map(w => `<span class="wd">${w}</span>`).join('')}${'<span></span>'.repeat(lead)}${Array.from({ length: len }, (_, i) => { const d = `${C.m}-${String(i + 1).padStart(2, 0)}`, e = dayLog(d); return `<button data-d="${d}" class="l${lv(e[0])}${d === today ? ' now' : ''}" aria-pressed="${d === C.d}" aria-label="${said(d)}, ${e[0] ? dur(e[0]) : '기록 없음'}" ${d > today ? 'disabled' : ''}><b>${i + 1}</b><small>${e[0] ? short(e[0]) : ''}</small></button>`; }).join('')}</div>
     <p class="key small"><span><i class="l1"></i>10분 미만</span><span><i class="l2"></i>30분 미만</span><span><i class="l3"></i>1시간 미만</span><span><i class="l4"></i>1시간 이상</span></p></div>
    <div class="dayc"><h3>${said(C.d)}</h3><p class="num">${pick[0] ? dur(pick[0]) : '기록 없음'}</p>${pick[1] ? `<dl><div><dt>푼 횟수</dt><dd>${pick[1]}번</dd></div><div><dt>맞힘</dt><dd>${pick[2]}번</dd></div><div><dt>틀림</dt><dd>${pick[3]}번</dd></div><div><dt>처음 본 카드</dt><dd>${pick[4]}장</dd></div></dl>` : ''}<p class="small" style="margin:14px 0 0">${m}월에는 ${month.length}일, 모두 ${dur(ms[0])} 공부했어요.</p></div></div></section>
-  <section class="band"><div class="row between" style="margin-bottom:14px"><h2 style="margin:0">약한 목차</h2>${deckList().length > 1 ? `<select id="wd" aria-label="덱" style="width:auto;max-width:60%"><option value="">모든 덱</option>${deckList().map(d => `<option value="${d.id}" ${C.deck === d.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select>` : ''}</div>
+  <section class="band"><div class="row between" style="margin-bottom:14px"><h2 style="margin:0">약한 목차</h2>${deckList().length > 1 ? `<select id="wd" aria-label="덱" style="width:auto;max-width:60%"><option value="">모든 덱</option>${deckOpts(C.deck)}</select>` : ''}</div>
    ${wl.length ? `<p>정답률이 가장 낮은 곳은 <b>${esc(wl[0].n)}</b>이에요. ${wl[0].t}번 풀어서 ${wl[0].w}번 틀렸어요.</p><div class="row"><button class="main big" data-w="0">가장 약한 목차 풀기</button></div>
    <ul class="weak">${wl.map((g, i) => `<li><div class="wn"><b>${esc(g.n)}</b><span class="small">${C.deck || deckList().length < 2 ? '' : esc(decks[g.d].name) + ' · '}모두 ${g.cs.length}장 · ${g.t}번 풀어서 ${g.w}번 틀림${g.left ? `, 오답 ${g.left}장 남음` : ''}</span></div><i role="img" aria-label="정답률 ${Math.round(g.p * 100)}%"><b style="width:${g.p * 100}%"></b></i><strong>${Math.round(g.p * 100)}%</strong><button data-w="${i}" aria-label="${esc(g.n)} 풀기">풀기</button></li>`).join('')}</ul>${wk.on.length > 6 ? `<button id="wa">${C.all ? '접기' : `${wk.on.length}개 모두 보기`}</button>` : ''}`
    : '<p>한 목차를 다섯 번 넘게 풀면 어디가 약한지 여기에 보여줘요.</p>'}${wk.few && wl.length ? `<p class="small" style="margin-top:12px">다섯 번보다 적게 푼 목차 ${wk.few}개는 아직 뺐어요.</p>` : ''}</section>
