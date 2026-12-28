@@ -31,10 +31,27 @@ const imgKey = (sl, id = '') => `img|${sl}|${id}`, imgAll = sl => IDBKeyRange.bo
 const wipe = sl => idb('readwrite', s => { s.delete(imgAll(sl)); return s.delete(sl); }).catch(() => {});
 async function load() {
   const s = await idb('readonly', st => st.get(slot)).catch(() => null); if (s) merge(JSON.parse(s));
-  for (const x of await idb('readonly', st => st.getAll(imgAll(slot))).catch(() => null) || []) imgs[x.id] = x;
+  picsIn = loadPics(slot);
+}
+// 그림은 100MB가 넘을 수 있어서 카드부터 보여 준 뒤 나눠 읽는다. 그림이 있는지 따지는 일은 모두 picsIn을 기다린다
+let picsIn = Promise.resolve(), picsDone = true;
+async function loadPics(sl) {
+  picsDone = false; let from = imgKey(sl), got = 0; const end = imgKey(sl) + '\uffff';
+  for (;;) {
+    const l = await idb('readonly', st => st.getAll(IDBKeyRange.bound(from, end, true), 60)).catch(() => null);
+    if (!l?.length || slot !== sl) break;
+    for (const x of l) imgs[x.id] = x; got += l.length; from = imgKey(sl, l.at(-1).id);
+  }
+  if (slot === sl) { picsDone = true; if (got && main?.children.length) redrawPics(); }
 }
 let saveT, saveWarned;
-const flush = () => { clearTimeout(saveT); saveT = 0; const box = slot, pics = [...imgNew].map(id => imgs[id]).filter(Boolean); imgNew.clear(); return idb('readwrite', s => { for (const x of pics) s.put(x, imgKey(box, x.id)); return s.put(JSON.stringify({ ...dump(), imgs: undefined }), box); }).catch(() => { if (!saveWarned) { saveWarned = 1; toast('이 기기에 저장하지 못했어요. 백업 파일을 받아 두세요'); } }); };
+const flush = async () => {
+  clearTimeout(saveT); saveT = 0; const box = slot, state = JSON.stringify({ ...dump(), imgs: undefined }), pics = [...imgNew].map(id => imgs[id]).filter(Boolean); imgNew.clear(); let bad = 0;
+  await Promise.all([idb('readwrite', s => s.put(state, box)).catch(() => bad = 1), (async () => {      // 그림을 못 넣어도 카드는 남게 따로 저장한다
+    for (let i = 0; i < pics.length; i += 40) { const part = pics.slice(i, i + 40); await idb('readwrite', s => { let q; for (const x of part) q = s.put(x, imgKey(box, x.id)); return q; }).catch(() => { bad = 1; if (slot === box) part.forEach(x => imgNew.add(x.id)); }); }
+  })()]);
+  if (bad && !saveWarned) { saveWarned = 1; toast('이 기기에 저장하지 못했어요. 저장 공간을 비운 뒤 다시 열어 주세요'); }
+};
 const dirty = new Set();
 function touch(...things) {           // 바뀐 카드·덱을 저장 대기열에
   for (const x of things) { x.u = Math.max(Date.now(), (x.u || 0) + 1); dirty.add(x.k || 'decks'); }
@@ -60,7 +77,8 @@ function blend(a, b) {
 const d2 = x => x && typeof x === 'object' ? x : {};
 const figIds = c => [...(Array.isArray(c.fig) ? c.fig : []), ...(Array.isArray(c.figx) ? c.figx : [])];
 const needImgs = () => new Set(alive().flatMap(c => [c.img, ...figIds(c)]).filter(Boolean));
-const allDirty = () => { if (Object.keys(cmps).length) dirty.add('cmp'); Object.values(imgs).forEach(x => x.up || dirty.add('zimg' + x.id)); Object.values(cards).forEach(c => dirty.add(c.k)); dirty.add('decks'); Object.keys(log).forEach(d => dirty.add('log' + d.slice(0, 4))); };
+const lockPic = id => IS_PWA && prefs.pkey && /^jb\d*f/.test(id);
+const allDirty = () => { if (Object.keys(cmps).length) dirty.add('cmp'); Object.values(imgs).forEach(x => x.up || lockPic(x.id) || dirty.add('zimg' + x.id)); Object.values(cards).forEach(c => dirty.add(c.k)); dirty.add('decks'); Object.keys(log).forEach(d => dirty.add('log' + d.slice(0, 4))); };
 function merge(d) {                   // 다른 기기·백업·파일의 기록 합치기 → 바뀐 개수
   let n = 0; const back = new Set();
   const one = (box, x, key) => {
@@ -136,8 +154,8 @@ function attach(c) {                   // 계정 저장소에 붙기: 받아서 
       if (!have.has('decks') && Object.keys(decks).length) dirty.add('decks');
       for (const d of Object.keys(log)) if (!have.has('log' + d.slice(0, 4))) dirty.add('log' + d.slice(0, 4));
       if (!have.has('cmp') && Object.keys(cmps).length) dirty.add('cmp');
-      if (c.get) for (const x of Object.values(imgs)) if (!x.up) dirty.add('zimg' + x.id);
-      setSync(dirty.size ? '올리는 중' : SAVED); bindApp(); pushSoon(); tidy(c); takeLocks();
+      if (c.get) for (const x of Object.values(imgs)) if (!x.up && !lockPic(x.id)) dirty.add('zimg' + x.id);
+      setSync(dirty.size ? '올리는 중' : SAVED); bindApp(); pushSoon(); takeLocks(undefined, true).catch(() => {}).then(() => col === c && tidy(c));
     }
   }, () => { if (live) { col = null; setSync(LATER); } });
   unsub = () => { live = false; try { off?.(); } catch {} };
@@ -163,7 +181,7 @@ const redrawPics = () => {
 };
 async function fetchPics(c) {
   if (INCLAUDE) return packPics();
-  if (!c.get || fetching) return; fetching = true; let got = 0;
+  if (!c.get || fetching || packing) return; fetching = true; let got = 0;
   try { for (const id of needImgs()) if (!imgs[id] && col === c) { const d = await c.get('zimg' + id); if (col !== c) break; if (d && merge(d).n && imgs[id]) { imgs[id].up = 1; if (++got % 20 === 0) flush(); } } } catch {}
   fetching = false; if (got) { flush(); redrawPics(); }
 }
@@ -354,27 +372,30 @@ async function openLock(key, name) {
   return JSON.parse(new TextDecoder().decode(await thru(x, new DecompressionStream('deflate-raw'))));
 }
 let packing = false, packAt = 0;
+// 받았다는 표시(got)는 계정을 따라 다른 기기로도 간다. 그래서 표시만 믿지 않고 카드와 그림이 이 기기에 실제로 있는지 본다
+const lackPics = (p, need = needImgs()) => p.figs.filter(g => g.ids.some(i => need.has(i) && !imgs[i]));
+const hasPack = p => { const b = p.id.replace(/deck$/, ''); let n = 0; for (const c of Object.values(cards)) if (c.k?.startsWith(b)) n++; return !!decks[p.id] && n >= p.n; };
+let left = 0;                         // 덜 받은 덱 수(화면에 알린다)
 async function takeLocks(key = prefs.pkey, now) { // → 새로 넣은 덱 이름들
-  if (!IS_PWA || !key || packing || !now && Date.now() - packAt < 6e5) return []; packing = true; const box = slot, names = []; let bad;
+  if (!IS_PWA || !key || packing || !now && Date.now() - packAt < 6e5) return []; packing = true; const names = [], box = slot; let bad;
   try {
-    const list = await openLock(key, 'list'); packAt = Date.now(); if (slot !== box) return names;
+    await picsIn; const list = await openLock(key, 'list'); if (slot !== box) return names;
     if (prefs.pkey !== key) { prefs.pkey = key; dirty.add('decks'); await flush(); pushSoon(); }
-    for (const p of list) {
-      if (prefs.got?.[p.id] >= p.v) continue;
-      if (!decks[p.id]?.del) {          // 지운 덱은 되살리지 않는다
-        toast(`${p.name} 덱을 받고 있어요`);
+    navigator.storage?.persist?.().catch(() => {});   // 공간이 모자랄 때 브라우저가 덱을 지우지 않게
+    const old = p => decks[p.id]?.del || prefs.got?.[p.id] >= p.v && hasPack(p), todo = list.filter(p => !old(p) || !decks[p.id]?.del && lackPics(p).length); left = todo.length;
+    for (const p of todo) {
+      const fresh = !old(p); toast(`${p.name} 덱을 받고 있어요`);
+      if (fresh) {
         const d = await openLock(key, p.f); if (slot !== box) return names;
         const cs = {}; for (const [id, x] of Object.entries(d.cards)) if (!cards[id]) { cs[id] = x; dirty.add(x.k); } else if (!cards[id].del) cs[id] = { ...x, u: 0 };   // 이미 있는 카드는 내 기록과 고친 내용을 그대로 두고 빠진 그림만 채운다
-        merge({ decks: decks[p.id] ? {} : d.decks, cards: cs }); dirty.add('decks'); await flush(); pushSoon(); if (!S && view() !== 'add' && view() !== 'pic' && !$('#dlg').open) redrawPics();
-        for (const g of p.figs) if (g.ids.some(i => !imgs[i])) {
-          const m = await openLock(key, g.f); if (slot !== box) return names;
-          for (const x of Object.values(m)) if (!imgs[x.id]) dirty.add('zimg' + x.id); merge({ imgs: m }); await flush(); pushSoon();
-        }
-        names.push(p.name); redrawPics();
+        merge({ decks: decks[p.id] ? {} : d.decks, cards: cs }); dirty.add('decks'); await flush(); pushSoon(); redrawPics();
       }
-      prefs.got = { ...d2(prefs.got), [p.id]: p.v }; dirty.add('decks'); await flush(); pushSoon();
+      for (const g of lackPics(p)) { const m = await openLock(key, g.f); if (slot !== box) return names; merge({ imgs: m }); await flush(); }
+      if (fresh) { names.push(p.name); prefs.got = { ...d2(prefs.got), [p.id]: p.v }; dirty.add('decks'); await flush(); pushSoon(); }
+      left--; redrawPics();
     }
-  } catch (e) { bad = e; } finally { packing = false; }
+    packAt = Date.now();
+  } catch (e) { bad = e; } finally { packing = false; if (slot !== box) setTimeout(takeLocks); else if (col) fetchPics(col); }
   if (names.length) toast(`${names.join(', ')} 덱이 들어왔어요`); if (bad && now) throw bad; return names;
 }
 async function useKey(key, quiet) {
@@ -442,6 +463,7 @@ function home() {
   main.innerHTML = `
   <section class="band"><div class="hero"><div>
     ${!t.all.length ? `<h1>공부할 자료를 넣어 주세요</h1><p>강의록은 한 명제씩 묻는 카드로, 족보는 보기마다 해설이 붙은 선택형 카드로 만들어 드려요.</p>
+      ${CLOUD ? `<p class="warn">${user ? '계정의 덱이 아직 이 기기에 없어요. 인터넷을 켜고 잠시 기다리면 들어와요.' : '쓰던 덱이 안 보이나요? 덱은 기기마다 한 번 받아야 해요. 인터넷을 켜고 로그인하면 들어오고, 그다음부터 오프라인에서도 열려요.'}</p>${user ? '' : '<div class="row" style="margin-bottom:12px"><button class="main big" data-acct>로그인하고 덱 받기</button></div>'}` : ''}
       <div class="row"><a class="btn main big" href="#add">자료 넣기</a><button id="demo">예시 카드로 해보기</button></div>`
     : n ? `<h1>오늘 볼 ${lab}카드 ${n}장</h1><p>새 카드 ${t.fresh.length}장, 복습 ${t.review.length + t.learn.length}장이에요.${wrong ? ` 오답노트에는 ${wrong}장이 있어요.` : ''}</p>
       <div class="row"><button class="main big" id="start">시작하기</button>${wrong ? '<button id="wrong">틀린 것만 풀기</button>' : ''}</div>`
@@ -457,6 +479,7 @@ function home() {
       : IS_PWA ? `<div><h3>${user ? '자동 저장' : '이 기기에 저장 중'}</h3><p>${user ? '오프라인에서 푼 기록은 인터넷에 연결되면 자동으로 계정에 올라가요.' : CLOUD ? '로그인하면 기록이 계정에 자동으로 저장되고 다른 기기에서도 이어져요.' : '카드와 기록은 이 기기 안에만 저장돼요. 가끔 백업을 받아 두세요.'}</p>${CLOUD ? `<button data-acct>${user ? '계정 보기' : '로그인'}</button>` : ''}</div>`
       : `<div><h3>온라인 기록과 합치기</h3><p>푼 기록은 이 브라우저에 저장돼 있어요. 인터넷이 될 때 온라인 냥키로 보내세요.</p>${IS_FILE ? sendBox() : ''}</div>`}
     <div><h3>백업하고 합치기</h3><p>${INCLAUDE ? '앱이나 오프라인 파일에서 복사한 기록은 이 화면 아무 데나 붙여넣으면 합쳐져요. 휴대폰에서는 아래 칸에 붙여넣으세요.' : '다른 기기로 옮길 때는 백업 파일을 써도 돼요.'}</p>${INCLAUDE || IS_PWA ? '<input type="text" id="rx" aria-label="복사한 기록 붙여넣기" placeholder="복사한 기록 붙여넣기" style="margin-bottom:10px">' : ''}<div class="row"><button id="bak">백업 받기</button><button id="res">불러오기</button><input type="file" id="resf" accept=".json,application/json" hidden></div></div>
+    ${IS_PWA && every.length ? `<div><h3>이 기기에서 오프라인으로 쓰기</h3><p>${(m => left || m ? `아직 덜 받았어요${m ? `(남은 그림 ${m}장)` : ''}. 다 받을 때까지 인터넷을 켜고 앱을 열어 두세요.` : `덱 ${ds.length}개와 카드 ${every.length}장, 그림까지 모두 이 기기에 있어요. 인터넷이 없어도 열려요.`)(picsDone ? [...needImgs()].filter(i => !imgs[i]).length : 0)}</p></div>` : ''}
     ${IS_PWA && prefs.pkey ? `<div><h3>Claude가 만든 덱</h3><p>새 덱이 만들어지면 앱을 열 때 저절로 들어와요. 공부 기록과 고친 카드는 그대로예요.</p><button id="lk">새 덱 확인하기</button></div>` : ''}
     <div><h3>안키로 내보내기</h3><p>안키의 파일 가져오기에서 열 수 있는 텍스트 파일이에요.${every.some(c => c.img) ? ' 그림 가리기 카드는 빠져요.' : ''}${every.some(c => figIds(c).length) ? ' 문제에 붙은 그림은 옮겨지지 않아요.' : ''}</p><button id="anki" ${every.length ? '' : 'disabled'}>안키 파일 받기</button></div>
     <div><label><span>하루에 새로 볼 카드 수</span><input type="number" id="newmax" min="0" max="999" value="${esc(prefs.newMax)}" style="max-width:140px"></label>${INCLAUDE || user ? `<p class="small" id="sync" style="margin-top:10px">${esc(syncState)}</p>` : ''}</div>
@@ -470,7 +493,7 @@ function home() {
   on('#newmax', e => { prefs.newMax = Math.min(999, Math.max(0, parseInt(e.value) || 0)); prefs.u = Date.now(); dirty.add('decks'); flush(); pushSoon(); render(); }, 'change');
   on('[data-acct]', account); bindSend(); bindApp(); on('#rx', e => { const t = e.value; if (t.trim()) { e.value = ''; receive(t); } }, 'change');
   on('#lk', () => useKey(prefs.pkey));
-  on('#bak', () => save(`냥키-백업-${stamp()}.json`, JSON.stringify(dump())));
+  on('#bak', async () => (await picsIn, save(`냥키-백업-${stamp()}.json`, JSON.stringify(dump()))));
   on('#res', () => $('#resf').click());
   on('#resf', async e => {
     try { const d = JSON.parse(await e.files[0].text()); if (d.app !== 'nyangki') throw 0; const { n } = merge(d); allDirty(); await flush(); pushSoon(); render(); toast(n ? `${n}개를 합쳤어요` : '이미 최신 기록이에요'); }
@@ -1161,16 +1184,17 @@ async function cloud() {
 async function become(u) {             // 로그인한 사람이 바뀌면 저장 칸도 바꾼다
   unsub?.(); unsub = col = null; clearTimeout(pushT);
   if ((u?.uid || '') !== (user?.uid || '')) {
+    await picsIn;
     stop(); if (job?.on) job.ctl.abort(); job = null; await flush();
     const guest = !user && u && (alive().length || Object.keys(log).length || cmpList().length) ? structuredClone(dump()) : null;
     if (user && A.claude + A.gpt) { A.claude = A.gpt = ''; keepA(); } user = u; slot = slotOf(u); decks = {}; cards = {}; log = {}; cmps = {}; imgs = {}; imgNew.clear(); P = blank(); K.busy?.abort(); prefs = { newMax: 30, u: 0 }; dirty.clear();
     try { u ? localStorage.nyangkiUser = JSON.stringify(u) : delete localStorage.nyangkiUser; } catch {}
-    await load().catch(() => {});
+    await load().catch(() => {}); await picsIn;
     if (guest) { merge(guest); await flush(); await wipe('state'); toast('이 기기에 있던 카드와 기록을 계정으로 옮겼어요'); }
   }
   pickAI();
   syncState = u ? navigator.onLine ? '연결 확인 중' : LATER : ''; drawAcct(); if (!$('#dlg').open || !u) render();
-  if (u) attach(cl.collection(u.uid));
+  await picsIn; if (u) attach(cl.collection(u.uid));
 }
 function drawAcct() { if (!CLOUD) return; let b = $('#acct'); if (!b) { b = document.createElement('button'); b.id = 'acct'; b.onclick = account; $('header').append(b); } b.textContent = user ? '내 계정' : '로그인'; }
 function account() {
